@@ -23,6 +23,7 @@ const twoFactorRoutes = require('./routes/twoFactor');
 const apiKeyRoutes = require('./routes/apiKey.routes');
 const apiRoutes = require('./routes/api.routes');
 const v1Routes = require('./routes/v1');
+const { mountPortfolioIntegration } = require('./routes/v1/portfolioIntegration.routes');
 const wellKnownRoutes = require('./routes/well-known.routes');
 const ogRoutes = require('./routes/og.routes');
 const adminRoutes = require('./routes/admin.routes');
@@ -161,6 +162,7 @@ const skipRateLimit = (req, res, next) => {
 
 // Apply security middleware (CSP, anti-clickjacking, etc.)
 app.use(securityMiddleware());
+mountPortfolioIntegration(app);
 app.use(requestIdMiddleware);
 
 // HTTP response compression (must never buffer Server-Sent Events)
