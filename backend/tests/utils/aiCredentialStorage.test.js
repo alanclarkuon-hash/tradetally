@@ -13,7 +13,7 @@ describe('AI credential storage with real encryption', () => {
 
   test('does not mistake a long plaintext key for authenticated ciphertext', () => {
     const key = 'synthetic-provider-key-' + 'x'.repeat(160);
-    expect(encryptionService.isEncrypted(key)).toBe(true);
+    expect(encryptionService.isEncrypted(key)).toBe(false);
     jest.spyOn(console, 'error').mockImplementation(() => {});
     const encrypted = encryptAiCredential(key);
     expect(encrypted).not.toBe(key);

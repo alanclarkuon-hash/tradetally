@@ -31,7 +31,7 @@ class Diary {
       keyLevels || null,
       watchlist || [],
       linkedTrades || [],
-      followedPlan || null,
+      followedPlan ?? null,
       lessonsLearned || null
     ];
 
@@ -41,7 +41,7 @@ class Diary {
 
   static async findById(id, userId = null) {
     let query = `
-      SELECT de.*, 
+      SELECT de.*,
         json_agg(
           json_build_object(
             'id', da.id,
@@ -186,7 +186,7 @@ class Diary {
         ) FILTER (WHERE da.id IS NOT NULL) as attachments
       FROM diary_entries de
       LEFT JOIN diary_attachments da ON de.id = da.diary_entry_id
-      WHERE de.user_id = $1 AND DATE(de.entry_date) = $2 AND de.entry_type = $3
+      WHERE de.user_id = $1 AND de.entry_date = $2::date AND de.entry_type = $3
       GROUP BY de.id
       ORDER BY de.created_at DESC, de.id DESC
     `;
@@ -220,9 +220,9 @@ class Diary {
         ) FILTER (WHERE da.id IS NOT NULL) as attachments
       FROM diary_entries de
       LEFT JOIN diary_attachments da ON de.id = da.diary_entry_id
-      WHERE de.user_id = $1 
-        AND DATE(de.entry_date) >= $2 
-        AND DATE(de.entry_date) <= $3
+      WHERE de.user_id = $1
+        AND de.entry_date >= $2::date
+        AND de.entry_date <= $3::date
       GROUP BY de.id
       ORDER BY de.entry_date ASC
     `;
@@ -297,13 +297,13 @@ class Diary {
     `;
 
     const result = await db.query(query, [id, userId]);
-    
+
     if (result.rows.length > 0) {
       // TODO: Clean up attachment files from filesystem
       // This would be implemented with the file system cleanup
       return result.rows[0];
     }
-    
+
     return null;
   }
 
@@ -339,14 +339,14 @@ class Diary {
   static async deleteAttachment(attachmentId, userId) {
     // Get attachment info and verify ownership
     const selectQuery = `
-      SELECT da.*, de.user_id 
+      SELECT da.*, de.user_id
       FROM diary_attachments da
       JOIN diary_entries de ON da.diary_entry_id = de.id
       WHERE da.id = $1 AND de.user_id = $2
     `;
 
     const selectResult = await db.query(selectQuery, [attachmentId, userId]);
-    
+
     if (selectResult.rows.length === 0) {
       return null;
     }
@@ -377,7 +377,7 @@ class Diary {
     const { startDate, endDate, entryType } = filters;
 
     let query = `
-      SELECT 
+      SELECT
         COUNT(*) as total_entries,
         COUNT(CASE WHEN market_bias = 'bullish' THEN 1 END) as bullish_days,
         COUNT(CASE WHEN market_bias = 'bearish' THEN 1 END) as bearish_days,

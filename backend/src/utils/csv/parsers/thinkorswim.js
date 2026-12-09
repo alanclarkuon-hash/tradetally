@@ -1,7 +1,6 @@
-const { isExecutionDuplicateMultiKey } = require('../dedup');
+const { isExecutionDuplicateMultiKey, isReversalSplitDuplicate } = require('../dedup');
 const { extractAccountFromRecord } = require('../detect');
 const { parseDate, parseDateTime, getExecutionTimeBounds } = require('../shared');
-
 
 async function parseThinkorswimTransactions(records, existingPositions = {}, context = {}) {
   console.log(`Processing ${records.length} thinkorswim transaction records`);
@@ -169,8 +168,8 @@ async function parseThinkorswimTransactions(records, existingPositions = {}, con
       }
 
       // Parse fees
-      const miscFees = parseFloat((record['Misc Fees'] || '0').replace(/[$,]/g, '')) || 0;
-      const commissionsFees = parseFloat((record['Commissions & Fees'] || '0').replace(/[$,]/g, '')) || 0;
+      const miscFees = Math.abs(parseFloat((record['Misc Fees'] || '0').replace(/[$,]/g, '')) || 0);
+      const commissionsFees = Math.abs(parseFloat((record['Commissions & Fees'] || '0').replace(/[$,]/g, '')) || 0);
       const totalFees = miscFees + commissionsFees;
 
       // Determine account identifier - user selection takes priority over CSV column
@@ -328,11 +327,38 @@ async function parseThinkorswimTransactions(records, existingPositions = {}, con
       console.log(`  → Initial position: [detail omitted]`);
     }
 
-    for (const transaction of symbolTransactions) {
+    // Fills that cross through flat (e.g. short 5, then buy 50) are split into a
+    // closing leg and an opening leg so each round trip is its own trade. The
+    // split legs are queued back in order and flow through the normal logic.
+    //
+    // On a re-import the earlier closing fill is already stored, so it is
+    // skipped without moving the running position and the raw reversal fill
+    // no longer looks like it crosses flat. It is then compared against the
+    // stored split legs (close + open) and would not match on quantity, which
+    // used to open a phantom position. isReversalSplitDuplicate recognises a
+    // raw fill whose stored legs add up to it.
+    const queue = [...symbolTransactions];
+    while (queue.length > 0) {
+      const transaction = queue.shift();
       const qty = transaction.quantity;
       const prevPosition = currentPosition;
 
-      console.log(`\n[detail omitted] [detail omitted] @ $[detail omitted] | Position: [detail omitted]`);
+      console.log('[TradeTally] Operation status');
+
+      const signedQty = transaction.action === 'buy' ? qty : -qty;
+      const crossesFlat = currentPosition !== 0
+        && Math.sign(currentPosition + signedQty) === -Math.sign(currentPosition);
+      if (crossesFlat) {
+        const closeQty = Math.abs(currentPosition);
+        const openQty = qty - closeQty;
+        const closeFees = transaction.fees * (closeQty / qty);
+        console.log('[TradeTally] Operation status');
+        queue.unshift(
+          { ...transaction, quantity: closeQty, fees: closeFees, isReversalLeg: true },
+          { ...transaction, quantity: openQty, fees: transaction.fees - closeFees, isReversalLeg: true }
+        );
+        continue;
+      }
 
       // Start new trade if going from flat to position
       if (currentPosition === 0) {
@@ -363,7 +389,8 @@ async function parseThinkorswimTransactions(records, existingPositions = {}, con
         };
 
         // First, check if this execution exists in ANY existing trade (complete or open)
-        const existsGlobally = isExecutionDuplicateMultiKey(newExecution, duplicateLookupKeys, context);
+        const existsGlobally = isExecutionDuplicateMultiKey(newExecution, duplicateLookupKeys, context)
+          || isReversalSplitDuplicate(newExecution, duplicateLookupKeys, context);
 
         // Then check if it exists in the current trade being built
         // For fresh imports, we trust each CSV row is a unique execution
@@ -471,7 +498,13 @@ async function parseThinkorswimTransactions(records, existingPositions = {}, con
       }
     }
 
-    console.log(`\n[detail omitted] Final Position: [detail omitted] [detail omitted]`);
+    console.log('[TradeTally] Operation status');
+    if (currentTrade && currentTrade.totalQuantity <= 0) {
+      // Every fill in this trade was already on file (a re-import), so there
+      // is no position to carry: do not emit an empty open trade.
+      console.log('[TradeTally] Operation status');
+      currentTrade = null;
+    }
     if (currentTrade) {
       console.log(`Active trade: [detail omitted] [detail omitted] [detail omitted], [detail omitted] executions`);
 

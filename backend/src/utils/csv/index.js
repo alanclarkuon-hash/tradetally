@@ -43,7 +43,7 @@ function createDiagnostics(broker) {
 
 async function parseIBKRRecords(inputRecords, context = {}, broker = 'ibkr', providedDiagnostics = null) {
   const diagnostics = providedDiagnostics || createDiagnostics(broker);
-  const records = Array.isArray(inputRecords)
+  let records = Array.isArray(inputRecords)
     ? inputRecords.map(record => normalizeRecord(record))
     : [];
   diagnostics.totalRows = records.length;
@@ -59,6 +59,20 @@ async function parseIBKRRecords(inputRecords, context = {}, broker = 'ibkr', pro
     parserContext.hasAccountColumn = true;
   }
 
+  let reconciliation = null;
+  if (typeof parserContext.reconcile_ibkr_records === 'function') {
+    reconciliation = await parserContext.reconcile_ibkr_records(records, parserContext);
+    records = reconciliation.records;
+    Object.assign(parserContext, {
+      existingPositions: reconciliation.existingPositions,
+      existingExecutions: reconciliation.existingExecutions,
+      existingOpenPositions: reconciliation.existingOpenPositions
+    });
+    diagnostics.warnings.push(...reconciliation.warnings);
+    diagnostics.ibkr_updated = reconciliation.updated;
+    diagnostics.ibkr_duplicates = reconciliation.duplicates;
+    diagnostics.ibkr_excluded = reconciliation.excluded;
+  }
   const existingPositions = parserContext.existingPositions || {};
   const tradeGroupingSettings = parserContext.tradeGroupingSettings || { enabled: true, timeGapMinutes: 60 };
   const manualReviewItems = Array.isArray(parserContext.manualReviewItems) ? parserContext.manualReviewItems : [];
@@ -68,11 +82,37 @@ async function parseIBKRRecords(inputRecords, context = {}, broker = 'ibkr', pro
     manualReviewItems,
     diagnostics
   };
-  const result = await parseIBKRTransactions(records, existingPositions, tradeGroupingSettings, ibkrContext);
+  // Scope position lookup and duplicate detection to the source account before
+  // grouping contracts. The same Conid can be traded in several IBKR accounts.
+  const account_groups = new Map();
+  for (const record of records) {
+    const account_column = detectAccountColumn([record]);
+    const account = parserContext.selectedAccountId || (account_column ? extractAccountFromRecord(record, account_column) : null) || null;
+    if (!account_groups.has(account)) account_groups.set(account, []);
+    account_groups.get(account).push(record);
+  }
+  const result = [];
+  for (const [account, account_records] of account_groups) {
+    const scoped_positions = {};
+    const positions = parserContext.existingOpenPositions || Object.values(existingPositions);
+    for (const position of positions) {
+      if ((position.account_identifier ?? position.accountIdentifier ?? null) !== account) continue;
+      for (const [name, value] of Object.entries(existingPositions)) if (value.id === position.id) scoped_positions[name] = position;
+      if (position.conid) scoped_positions[`conid_${position.conid}`] = position;
+    }
+    const scoped_executions = Object.fromEntries(Object.entries(parserContext.existingExecutions || {}).map(([name, executions]) =>
+      [name, executions.filter(e => (e.account_identifier || null) === account)]));
+    result.push(...await parseIBKRTransactions(account_records, scoped_positions, tradeGroupingSettings, {
+      ...ibkrContext, existingExecutions: scoped_executions,
+      accountColumnName: detectAccountColumn(account_records),
+      ibkr_report_type: parserContext.ibkr_report_type || (broker === 'ibkr_trade_confirmation' ? 'trade_confirmation' : null)
+    }));
+  }
   // IBKR exports wall-clock timestamps without an offset. Their timezone is a
   // property of the report, and can differ from the user's display timezone.
   const reportTimezone = parserContext.sourceTimezone || parserContext.userTimezone || null;
   const wrapped = wrapResultWithDiagnostics(result, diagnostics, [], reportTimezone);
+  if (reconciliation) wrapped.ibkr_reconciliation = { updated: reconciliation.updated, duplicates: reconciliation.duplicates, excluded: reconciliation.excluded };
   return attachManualReviewDiagnostics(wrapped, diagnostics, manualReviewItems, reportTimezone);
 }
 
@@ -208,7 +248,7 @@ async function parseCSVForBroker(fileBuffer, broker = 'generic', context = {}) {
       if (decoded.recognized) {
         diagnostics.report_format = decoded.format;
         diagnostics.open_position_rows = decoded.open_position_records.length;
-        return parseIBKRRecords(decoded.trade_records, context, broker, diagnostics);
+        return parseIBKRRecords(decoded.trade_records, { ...context, ibkr_report_type: decoded.report_type }, broker, diagnostics);
       }
     }
 
@@ -295,71 +335,57 @@ async function parseCSVForBroker(fileBuffer, broker = 'generic', context = {}) {
         lowerLine.includes('symbol');
     };
 
-    // Handle PaperMoney CSV files that have multiple sections
+    // Handle thinkorswim / paperMoney CSV files that have multiple sections.
+    // paperMoney exports carry a "Filled Orders" section. Live thinkorswim
+    // Account Statements carry "Account Order History" (every order, including
+    // canceled and working ones, keyed by Time Placed) followed by "Account
+    // Trade History" (the actual fills, keyed by Exec Time). Only the fills
+    // section describes what traded, so prefer it whenever it exists.
     if (broker === 'papermoney') {
       const lines = csvString.split('\n');
 
-      // Find the "Filled Orders" section
-      let filledOrdersStart = -1;
-      let filledOrdersEnd = -1;
+      const isSectionTitle = (line) => {
+        const cells = String(line || '').split(',');
+        const first = cells[0].trim();
+        return cells.length > 1 && first !== '' && !/^\d/.test(first) && cells.slice(1).every(cell => cell.trim() === '');
+      };
+      const isSectionEnd = (line) =>
+        line.trim() === '' ||
+        line.includes('Canceled Orders') ||
+        line.includes('Rolling Strategies') ||
+        isSectionTitle(line) ||
+        isPaperMoneyOrderHeader(line);
 
+      // Every candidate header, with the section title above it (if any).
+      const candidates = [];
       for (let i = 0; i < lines.length; i++) {
-        if (lines[i].includes('Filled Orders')) {
-          filledOrdersStart = i + 1; // Skip the "Filled Orders" title line
-          break;
+        if (!isPaperMoneyOrderHeader(lines[i])) continue;
+        let title = '';
+        for (let j = i - 1; j >= 0 && j >= i - 3; j--) {
+          if (isSectionTitle(lines[j])) { title = lines[j].split(',')[0].trim(); break; }
+          if (lines[j].trim() !== '') break;
         }
+        const lower = lines[i].toLowerCase();
+        candidates.push({
+          headerIndex: i,
+          title,
+          isFills: title.toLowerCase().includes('filled orders') ||
+            title.toLowerCase().includes('trade history') ||
+            (lower.includes('exec time') && !lower.includes('status'))
+        });
       }
 
-      if (filledOrdersStart >= 0) {
-        // Find the header line (contains "Exec Time,Spread,Side,Qty")
-        for (let i = filledOrdersStart; i < lines.length; i++) {
-          if (isPaperMoneyOrderHeader(lines[i])) {
-            filledOrdersStart = i;
-            break;
-          }
-        }
-
-        // Find the end of the filled orders section (next empty line or section)
-        for (let i = filledOrdersStart + 1; i < lines.length; i++) {
-          if (lines[i].trim() === '' || lines[i].includes('Canceled Orders') || lines[i].includes('Rolling Strategies')) {
-            filledOrdersEnd = i;
-            break;
-          }
-        }
-
-        if (filledOrdersEnd === -1) {
-          filledOrdersEnd = lines.length;
-        }
-
-        // Extract only the filled orders section
-        csvString = lines.slice(filledOrdersStart, filledOrdersEnd).join('\n');
-        console.log(`[PAPERMONEY] Extracted filled orders section: lines [detail omitted] to [detail omitted]`);
-      } else {
-        // No "Filled Orders" section header - check if the CSV starts directly
-        // with the header row or contains a standalone trade activity table.
-        let headerLineIndex = -1;
-        for (let i = 0; i < lines.length; i++) {
-          if (isPaperMoneyOrderHeader(lines[i])) {
-            headerLineIndex = i;
-            break;
-          }
-        }
-
-        if (headerLineIndex >= 0) {
-          // Find end of data (next empty line or section header)
-          let dataEnd = lines.length;
-          for (let i = headerLineIndex + 1; i < lines.length; i++) {
-            if (lines[i].trim() === '' || lines[i].includes('Canceled Orders') || lines[i].includes('Rolling Strategies')) {
-              dataEnd = i;
-              break;
-            }
-          }
-          csvString = lines.slice(headerLineIndex, dataEnd).join('\n');
-          console.log(`[PAPERMONEY] No section header found, using CSV directly from line [detail omitted] to [detail omitted]`);
-        } else {
-          throw new Error('Could not find "Filled Orders" section or valid header row in PaperMoney CSV');
-        }
+      if (candidates.length === 0) {
+        throw new Error('Could not find "Filled Orders" section or valid header row in PaperMoney CSV');
       }
+
+      const chosen = candidates.find(candidate => candidate.isFills) || candidates[0];
+      let dataEnd = lines.length;
+      for (let i = chosen.headerIndex + 1; i < lines.length; i++) {
+        if (isSectionEnd(lines[i])) { dataEnd = i; break; }
+      }
+      csvString = lines.slice(chosen.headerIndex, dataEnd).join('\n');
+      console.log(`[PAPERMONEY] Using ${chosen.title || 'untitled'} section: lines ${chosen.headerIndex} to ${dataEnd}${candidates.length > 1 ? ` (${candidates.length} candidate sections)` : ''}`);
     }
 
     // Detect delimiter - check if it's tab-separated (common for Schwab)
@@ -997,7 +1023,7 @@ async function parseCSVForBroker(fileBuffer, broker = 'generic', context = {}) {
         finalTrades = applyTradeGrouping(result, tradeGroupingSettings);
       }
 
-      return wrapResultWithDiagnostics(finalTrades, diagnostics, [], userTimezone);
+      return wrapResultWithDiagnostics(finalTrades, diagnostics, [], context.sourceTimezone || userTimezone);
     }
 
     if (broker === 'papermoney') {
@@ -1012,7 +1038,7 @@ async function parseCSVForBroker(fileBuffer, broker = 'generic', context = {}) {
         finalTrades = applyTradeGrouping(result, tradeGroupingSettings);
       }
 
-      return wrapResultWithDiagnostics(finalTrades, diagnostics, [], userTimezone);
+      return wrapResultWithDiagnostics(finalTrades, diagnostics, [], context.sourceTimezone || userTimezone);
     }
 
     if (broker === 'avatrade') {
@@ -1586,7 +1612,7 @@ async function parseCSV(rawFileBuffer, broker = 'generic', context = {}) {
     primaryError = error;
   }
 
-  if (!primaryError && getParsedTradeCount(primaryResult) > 0) return primaryResult;
+  if (!primaryError && (getParsedTradeCount(primaryResult) > 0 || primaryResult?.ibkr_reconciliation)) return primaryResult;
   if (broker === 'auto' || broker === 'generic' || broker === 'custom' || context.customMapping) {
     if (primaryError) throw primaryError;
     return primaryResult;

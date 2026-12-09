@@ -4,7 +4,7 @@
       <div>
         <div class="flex items-center justify-center mb-6 gap-2 sm:gap-3">
           <img src="/favicon.svg?v=2" alt="TradeTally Logo" class="h-10 w-10 sm:h-12 sm:w-12 flex-shrink-0" />
-          <span class="text-xl sm:text-2xl md:text-3xl font-bold text-primary-600 dark:text-primary-400 whitespace-nowrap" style="font-family: 'Bebas Neue', Arial, sans-serif; letter-spacing: 0.05em;">DOMINATE WITH DATA</span>
+          <span class="brand-tagline">DOMINATE WITH DATA</span>
         </div>
         <h2 class="mt-6 text-center text-3xl font-extrabold text-gray-900 dark:text-white">
           Reset your password
@@ -14,7 +14,7 @@
         </p>
       </div>
 
-      <div v-if="resetSuccess" class="rounded-md bg-green-50 dark:bg-green-900/20 p-4">
+      <div v-if="resetSuccess" class="callout-success">
         <p class="text-sm text-green-800 dark:text-green-400">
           Your password has been reset successfully. You can now sign in with your new password.
         </p>
@@ -34,10 +34,10 @@
               v-model="form.password"
               name="password"
               type="password"
+              autocomplete="new-password"
               required
               class="input"
               placeholder="Enter new password"
-              @keydown.enter="handleResetPassword"
             />
           </div>
           
@@ -48,15 +48,15 @@
               v-model="form.confirmPassword"
               name="confirmPassword"
               type="password"
+              autocomplete="new-password"
               required
               class="input"
               placeholder="Confirm new password"
-              @keydown.enter="handleResetPassword"
             />
           </div>
         </div>
 
-        <div v-if="error" class="rounded-md bg-red-50 dark:bg-red-900/20 p-4">
+        <div v-if="error" class="callout-danger">
           <p class="text-sm text-red-800 dark:text-red-400">{{ error }}</p>
         </div>
 
@@ -64,7 +64,7 @@
           <button
             type="submit"
             :disabled="authStore.loading"
-            class="group relative w-full flex justify-center py-2 px-4 border border-transparent text-sm font-medium rounded-md text-white bg-primary-600 hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 disabled:opacity-50"
+            class="btn-primary group relative w-full flex"
           >
             <span v-if="authStore.loading">Resetting...</span>
             <span v-else>Reset password</span>
@@ -72,7 +72,7 @@
         </div>
 
         <div class="text-center">
-          <router-link to="/login" class="text-sm text-primary-600 hover:text-primary-500">
+          <router-link to="/login" class="text-sm text-primary-700 hover:text-primary-500">
             Back to sign in
           </router-link>
         </div>

@@ -3,7 +3,7 @@
     <div class="card-body">
       <div class="flex items-center justify-between mb-6">
         <div>
-          <h3 class="text-lg font-medium text-gray-900 dark:text-white">Notification Preferences</h3>
+          <h3 class="heading-card">Notification Preferences</h3>
           <p class="mt-1 text-sm text-gray-600 dark:text-gray-400">
             Choose what types of notifications you want to receive
           </p>
@@ -12,13 +12,13 @@
       </div>
 
       <!-- Loading State -->
-      <div v-if="loading" class="flex justify-center py-8">
-        <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-600"></div>
+      <div v-if="initialLoading" class="flex justify-center py-8">
+        <div class="spinner spinner-md"></div>
       </div>
 
       <!-- Error State -->
       <div v-else-if="error" class="text-center py-8">
-        <MdiIcon :icon="alertIcon" :size="48" class="mx-auto text-red-500 mb-4" />
+        <MdiIcon :icon="alertIcon" :size="48" class="mx-auto text-red-600 dark:text-red-400 mb-4" />
         <p class="text-red-600 dark:text-red-400 mb-4">{{ error }}</p>
         <button
           @click="fetchPreferences"
@@ -33,7 +33,7 @@
         <!-- Trading Notifications -->
         <section>
           <div class="bg-gray-100 dark:bg-gray-800/60 px-4 py-2.5 rounded-md mb-2">
-            <h4 class="text-xs font-semibold uppercase tracking-wider text-gray-900 dark:text-gray-100">
+            <h4 class="text-label">
               Trading Notifications
             </h4>
           </div>
@@ -64,7 +64,7 @@
                   class="sr-only peer"
                   :disabled="updating || isProLocked"
                 />
-                <div class="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-primary-300 dark:peer-focus:ring-primary-800 rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-gray-600 peer-checked:bg-primary-600"></div>
+                <div class="switch-track"></div>
               </label>
             </div>
 
@@ -94,7 +94,7 @@
                   class="sr-only peer"
                   :disabled="updating || isProLocked"
                 />
-                <div class="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-primary-300 dark:peer-focus:ring-primary-800 rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-gray-600 peer-checked:bg-primary-600"></div>
+                <div class="switch-track"></div>
               </label>
             </div>
 
@@ -124,7 +124,7 @@
                   class="sr-only peer"
                   :disabled="updating || isProLocked"
                 />
-                <div class="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-primary-300 dark:peer-focus:ring-primary-800 rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-gray-600 peer-checked:bg-primary-600"></div>
+                <div class="switch-track"></div>
               </label>
             </div>
           </div>
@@ -133,7 +133,7 @@
         <!-- Alert Notifications -->
         <section>
           <div class="bg-gray-100 dark:bg-gray-800/60 px-4 py-2.5 rounded-md mb-2">
-            <h4 class="text-xs font-semibold uppercase tracking-wider text-gray-900 dark:text-gray-100">
+            <h4 class="text-label">
               Alert Notifications
             </h4>
           </div>
@@ -164,7 +164,7 @@
                   class="sr-only peer"
                   :disabled="updating || isProLocked"
                 />
-                <div class="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-primary-300 dark:peer-focus:ring-primary-800 rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-gray-600 peer-checked:bg-primary-600"></div>
+                <div class="switch-track"></div>
               </label>
             </div>
           </div>
@@ -173,7 +173,7 @@
         <!-- Email Preferences -->
         <section>
           <div class="bg-gray-100 dark:bg-gray-800/60 px-4 py-2.5 rounded-md mb-2">
-            <h4 class="text-xs font-semibold uppercase tracking-wider text-gray-900 dark:text-gray-100">
+            <h4 class="text-label">
               Email Preferences
             </h4>
           </div>
@@ -195,7 +195,7 @@
                   class="sr-only peer"
                   :disabled="updating"
                 />
-                <div class="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-primary-300 dark:peer-focus:ring-primary-800 rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-gray-600 peer-checked:bg-primary-600"></div>
+                <div class="switch-track"></div>
               </label>
             </div>
           </div>
@@ -223,9 +223,9 @@
         </div>
 
         <!-- Additional Info -->
-        <div class="mt-6 p-4 bg-primary-50 dark:bg-primary-900/20 rounded-lg">
+        <div class="callout-info mt-6">
           <div class="flex items-start">
-            <MdiIcon :icon="infoIcon" :size="16" class="mr-2 text-primary-500 mt-0.5" />
+            <MdiIcon :icon="infoIcon" :size="16" class="mr-2 text-primary-700 mt-0.5 dark:text-primary-400" />
             <div class="text-sm text-primary-800 dark:text-primary-300">
               <p class="font-medium mb-1">About Notifications</p>
               <p class="text-xs">
@@ -278,6 +278,7 @@ const preferences = ref({
 })
 
 const loading = ref(false)
+const initialLoading = ref(true)
 const updating = ref(false)
 const error = ref(null)
 const updateStatus = ref(null)
@@ -295,6 +296,7 @@ async function fetchPreferences() {
     error.value = err.response?.data?.error || 'Failed to load notification preferences'
   } finally {
     loading.value = false
+    initialLoading.value = false
   }
 }
 

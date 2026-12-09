@@ -80,7 +80,7 @@ describe('BrokerSyncView sync outcomes', () => {
     })
   })
 
-  it('renders warning completions in amber without changing completed polling semantics', async () => {
+  it('renders warning completions in yellow without changing completed polling semantics', async () => {
     const wrapper = shallowMount(BrokerSyncView, {
       global: {
         stubs: {
@@ -94,7 +94,7 @@ describe('BrokerSyncView sync outcomes', () => {
     const successBadge = wrapper.findAll('span').find(node => node.text() === 'completed')
 
     expect(warningBadge).toBeTruthy()
-    expect(warningBadge.classes()).toContain('bg-amber-100')
+    expect(warningBadge.classes()).toContain('bg-yellow-100')
     expect(successBadge).toBeTruthy()
     expect(successBadge.classes()).toContain('bg-green-100')
     expect(wrapper.text()).toContain('Jul 31, 2026, 18:00:00')
@@ -116,6 +116,25 @@ describe('BrokerSyncView sync outcomes', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('Dividends · 1 page retrieved')
     expect(wrapper.text()).not.toContain('secret')
+  })
+  it('expands daily summaries while failures remain visible and can load older grouped history', async () => {
+    mocks.brokerStore.syncLogs.push({ id: 'daily', daily_summary: true, connectionId: 'connection',
+      brokerType: 'ibkr', syncType: 'ibkr_confirmation', status: 'completed', local_date: '2026-11-11',
+      sync_count: 96, warning_count: 1, syncDetails: { warnings: ['One delayed report'], outcome: 'warning' } })
+    mocks.brokerStore.syncLogs.push({ id: 'failure', brokerType: 'ibkr', syncType: 'ibkr_confirmation', status: 'failed' })
+    mocks.brokerStore.history_has_more = true
+    const wrapper = shallowMount(BrokerSyncView)
+    await flushPromises()
+    expect(mocks.brokerStore.fetchSyncLogs).toHaveBeenCalledWith(null, 20, { group_by: 'day', offset: 0, append: false })
+    expect(wrapper.text()).toContain('96 checks')
+    expect(wrapper.text()).toContain('failed')
+    const toggle = wrapper.findAll('button').find(button => button.text() === 'Show checks')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.findComponent({ name: 'ConfirmationSyncDay' }).props('group').id).toBe('daily')
+    await wrapper.findAll('button').find(button => button.text() === 'Load older history').trigger('click')
+    expect(mocks.brokerStore.fetchSyncLogs).toHaveBeenLastCalledWith(null, 20, { group_by: 'day', offset: 4, append: true })
   })
 
 })

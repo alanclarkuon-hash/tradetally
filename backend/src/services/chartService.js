@@ -6,6 +6,7 @@ const yahooFinance = require('../utils/yahooFinance');
 const replayDataService = require('./replayDataService');
 const { resolvePriceScale, applyPriceScale } = require('../utils/candlePriceScale');
 const { getFuturesPointValue, getFuturesTickSize } = require('../utils/futuresUtils');
+const { getEnvKey } = require('../utils/envKeys');
 
 function asNumber(value) {
   if (value === null || value === undefined || value === '') return null;
@@ -135,7 +136,9 @@ class ChartService {
       }
     }
 
-    const detail = providerErrors.length ? ` ${providerErrors.join('; ')}` : '';
+    const detail = providerErrors.length
+      ? ` ${providerErrors.join('; ')}`
+      : ' Futures charts need a futures data provider (Databento) and none is configured on this server.';
     const error = new Error(`No futures chart data provider could serve ${trade.symbol}.${detail}`);
     error.statusCode = transientProviderFailure || !providerErrors.length ? 503 : 404;
     throw error;

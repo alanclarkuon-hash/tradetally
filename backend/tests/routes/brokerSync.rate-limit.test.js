@@ -17,6 +17,7 @@ jest.mock('../../src/controllers/brokerSync.controller', () => ({
   addEtoroConnection: jest.fn(),
   addOkxConnection: jest.fn(),
   addKrakenConnection: jest.fn(),
+  addCredentialConnection: jest.fn(),
   getOandaAccounts: jest.fn((req, res) => res.json({ success: true, data: [] })),
   addOandaConnection: jest.fn(),
   initSchwabOAuth: jest.fn((req, res) => {

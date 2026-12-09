@@ -4,6 +4,7 @@ jest.mock('../../../src/models/User', () => ({
   findByEmail: jest.fn(),
   verifyPassword: jest.fn(),
   getUserCount: jest.fn(),
+  hasAnyUsers: jest.fn(async () => true),
   findByUsername: jest.fn(),
   create: jest.fn(),
   createSettings: jest.fn(),
@@ -150,5 +151,30 @@ describe('v1 auth security policy', () => {
     expect(res.statusCode).toBe(403);
     expect(res.payload.registrationMode).toBe('disabled');
     expect(User.findByEmail).not.toHaveBeenCalled();
+  });
+
+  test('lets the first account register as admin on v1 even when registration is disabled', async () => {
+    process.env.REGISTRATION_MODE = 'disabled';
+    User.hasAnyUsers.mockResolvedValueOnce(false);
+    User.findByEmail.mockResolvedValue(null);
+    User.getUserCount.mockResolvedValue(0);
+    const tx = { query: jest.fn().mockResolvedValue({ rows: [{ is_first_user: true }] }) };
+    jest.spyOn(require('../../../src/config/database'), 'withTransaction').mockImplementation(fn=>fn(tx));
+    registerUser.mockImplementationOnce(jest.requireActual('../../../src/services/userRegistrationService').registerUser);
+    User.create.mockImplementation(async (data) => ({
+      id: 'admin-1', email: data.email, username: data.username, role: data.role,
+      full_name: null, avatar_url: null, is_verified: data.isVerified
+    }));
+    refreshTokenService.generateAccessToken.mockReturnValue('access-token');
+    refreshTokenService.generateRefreshToken.mockResolvedValue({ token: 'refresh-token' });
+    const res = response();
+
+    await controller.register({
+      body: { email: 'admin@example.com', username: 'admin', password: 'password123' },
+      headers: { host: 'tradetally.example' }
+    }, res, jest.fn());
+
+    expect(res.statusCode).toBe(201);
+    expect(User.create).toHaveBeenCalledWith(expect.objectContaining({ role: 'admin', adminApproved: true }), expect.any(Object));
   });
 });

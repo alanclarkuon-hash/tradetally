@@ -6,6 +6,7 @@ const { encryptAiCredential: encryptSettingsField } = require('../utils/aiCreden
 const tierCache = require('../services/tierCache');
 const settingsCache = require('../services/settingsCache');
 const { normalizeEmail } = require('../utils/normalizeEmail');
+const { invalidateUserTimezoneCache } = require('../utils/timezone');
 
 // Reset and email-verification tokens are stored as sha256 hashes so a read-only
 // DB disclosure (backup dump, replica snapshot) can't be turned into live account-
@@ -138,6 +139,9 @@ class User {
     `;
 
     const result = await db.query(query, values);
+    if (updates.timezone !== undefined) {
+      invalidateUserTimezoneCache(id);
+    }
     return result.rows[0];
   }
 
@@ -221,6 +225,8 @@ class User {
       averagePositionSize: 'average_position_size',
       tradingGoals: 'trading_goals',
       preferredSectors: 'preferred_sectors',
+      aboutTrading: 'about_trading',
+      aiMemoryNotes: 'ai_memory_notes',
       postExitExcursionWindowMode: 'post_exit_excursion_window_mode',
       postExitExcursionWindowMinutes: 'post_exit_excursion_window_minutes',
       statisticsCalculation: 'statistics_calculation',
@@ -253,13 +259,15 @@ class User {
       if (key !== 'user_id' && key !== 'id') {
         const dbColumn = columnMapping[key] || key;
         // For JSONB columns, ensure proper casting and JSON serialization
-        if (dbColumn === 'analytics_chart_layout' || dbColumn === 'dashboard_layout' || dbColumn === 'ui_preferences' || dbColumn === 'breakeven_tolerance_ticks_by_underlying' || dbColumn === 'default_stop_loss_points_by_underlying') {
+        if (dbColumn === 'analytics_chart_layout' || dbColumn === 'dashboard_layout' || dbColumn === 'ui_preferences' || dbColumn === 'ai_memory_notes' || dbColumn === 'breakeven_tolerance_ticks_by_underlying' || dbColumn === 'default_stop_loss_points_by_underlying') {
           fields.push(`${dbColumn} = $${paramCount}::jsonb`);
           // PostgreSQL JSONB requires JSON string, not JavaScript object.
           // ui_preferences is NOT NULL DEFAULT '{}', so coerce null/undefined to an empty object.
           const jsonValue = dbColumn === 'ui_preferences'
             ? JSON.stringify(value ?? {})
-            : (value ? JSON.stringify(value) : null);
+            : dbColumn === 'ai_memory_notes'
+              ? JSON.stringify(Array.isArray(value) ? value : [])
+              : (value ? JSON.stringify(value) : null);
           values.push(jsonValue);
         } else {
           fields.push(`${dbColumn} = $${paramCount}`);
@@ -530,10 +538,57 @@ class User {
     return result.rows[0];
   }
 
+  /**
+   * Completed / dismissed new-feature tours for a user, keyed by tour id.
+   * @returns {Promise<Object<string, {status: string, updated_at: string}>>}
+   */
+  static async getFeatureTours(userId) {
+    const result = await db.query(
+      `SELECT tour_id, status, updated_at
+       FROM user_feature_tours
+       WHERE user_id = $1`,
+      [userId]
+    );
+    const tours = {};
+    for (const row of result.rows) {
+      tours[row.tour_id] = { status: row.status, updated_at: row.updated_at };
+    }
+    return tours;
+  }
+
+  static async setFeatureTourStatus(userId, tourId, status, lastStep = null) {
+    const result = await db.query(
+      `INSERT INTO user_feature_tours (user_id, tour_id, status, last_step)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (user_id, tour_id) DO UPDATE
+         SET status = EXCLUDED.status,
+             last_step = EXCLUDED.last_step,
+             updated_at = NOW()
+       RETURNING tour_id, status, updated_at`,
+      [userId, tourId, status, lastStep]
+    );
+    return result.rows[0];
+  }
+
+  static async resetFeatureTour(userId, tourId) {
+    await db.query(
+      'DELETE FROM user_feature_tours WHERE user_id = $1 AND tour_id = $2',
+      [userId, tourId]
+    );
+  }
+
   static async getUserCount() {
     const query = `SELECT COUNT(*) as count FROM users WHERE is_active = true`;
     const result = await db.query(query);
     return parseInt(result.rows[0].count);
+  }
+
+  // True once any account exists, active or not. REGISTRATION_MODE=disabled
+  // still lets the very first account (the admin) register on a fresh
+  // instance; deactivated accounts count so the bypass never reopens later.
+  static async hasAnyUsers() {
+    const result = await db.query('SELECT EXISTS (SELECT 1 FROM users) AS has_users');
+    return result.rows[0]?.has_users === true;
   }
 
   // Admin user management methods
@@ -759,6 +814,22 @@ class User {
   }
 
   static async deleteUser(userId, options = {}) {
+    // PostgreSQL aborts a deadlocked transaction in full. Retry only the DB
+    // work, so billing cancellation in the controller is not repeated.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.deleteUserTransaction(userId, options);
+      } catch (error) {
+        if (error.code !== '40P01' || attempt >= 2) {
+          throw error;
+        }
+        // The transaction helper has rolled back and released its connection.
+        await new Promise(resolve => setTimeout(resolve, 50 * (attempt + 1)));
+      }
+    }
+  }
+
+  static async deleteUserTransaction(userId, options) {
     const { deletionType = 'admin', deletedByAdminId = null } = options;
 
     // Start a transaction to ensure all deletions succeed or fail together
@@ -766,6 +837,11 @@ class User {
 
     try {
       await client.query('BEGIN');
+
+      // Lock the user row first before any cascading child deletes so
+      // concurrent operations (such as leaderboard refreshes) acquire parent
+      // locks in the same order and avoid deadlocks.
+      await client.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [userId]);
 
       // Capture user info before deletion for analytics tracking
       const userInfoQuery = `
@@ -802,7 +878,6 @@ class User {
 
       // Delete user settings
       await client.query('DELETE FROM user_settings WHERE user_id = $1', [userId]);
-      settingsCache.invalidate(userId);
 
       // Delete API keys
       await client.query('DELETE FROM api_keys WHERE user_id = $1', [userId]);
@@ -833,6 +908,7 @@ class User {
       const result = await client.query(query, [userId]);
 
       await client.query('COMMIT');
+      settingsCache.invalidate(userId);
 
       return result.rowCount > 0;
     } catch (error) {

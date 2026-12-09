@@ -2,6 +2,7 @@ const Trade = require('../models/Trade');
 const TradeQueries = require('../services/tradeQueries');
 const User = require('../models/User');
 const { parseCSV, detectBrokerFormat, getCsvHeaderLine, getCsvSampleRows } = require('../utils/csvParser');
+const { normalizeImportFile } = require('../utils/csv/fileNormalizer');
 const { uuidv4 } = require('../utils/uuid');
 const db = require('../config/database');
 const logger = require('../utils/logger');
@@ -10,6 +11,17 @@ const cache = require('../utils/cache');
 const AnalyticsCache = require('../services/analyticsCache');
 const { computeTradePnl } = require('../services/pnlEngine');
 const { convertForDisplay } = require('../utils/displayCurrency');
+const { computePerformanceScore } = require('../utils/performanceScore');
+
+// The score is derived at response time rather than stored with the analytics,
+// so payloads cached before it existed still carry it. It is computed from the
+// USD figures and attached after currency conversion: every input is a ratio.
+async function withPerformanceScore(req, analytics) {
+  const performanceScore = computePerformanceScore(analytics);
+  const body = await convertForDisplay(req, analytics);
+  body.performanceScore = performanceScore;
+  return body;
+}
 const { groupTradesIntoPositions, storedCurrency } = require('../utils/openPositionGrouping');
 const yahooFinance = require('../utils/yahooFinance');
 const { convertQuoteCurrency } = require('../utils/quoteCurrency');
@@ -26,7 +38,7 @@ const path = require('path');
 const fs = require('fs').promises;
 const ChartService = require('../services/chartService');
 const axios = require('axios');
-const { sendV1NotImplemented } = require('../utils/apiResponse');
+const { isV1Request, sendV1Error, sendV1NotImplemented } = require('../utils/apiResponse');
 const { getUserTimezone } = require('../utils/timezone');
 const Playbook = require('../models/Playbook');
 const PlaybookAdherenceService = require('../services/playbookAdherence.service');
@@ -34,6 +46,21 @@ const MAEEstimator = require('../utils/maeEstimator');
 const TierService = require('../services/tierService');
 const Account = require('../models/Account');
 const { escapeCsv } = require('../utils/csvEscape');
+
+// Excel workbooks, zipped exports and HTML reports are converted to CSV bytes
+// once at the upload boundary so detection, parsing and account scanning all
+// see the same text. Unsupported files answer 400 with a format-specific hint.
+function normalizeUploadedImport(req, res) {
+  try {
+    return normalizeImportFile(req.file.buffer, req.file.originalname);
+  } catch (error) {
+    if (error.code === 'UNSUPPORTED_IMPORT_FILE') {
+      res.status(400).json({ error: error.message, code: error.code });
+      return null;
+    }
+    throw error;
+  }
+}
 const { buildExistingTradeIndex, classifyImportTrade } = require('../utils/importDuplicateDetection');
 const { publishInBackground } = require('../events/domainEvents');
 const { publishEnrichmentCompleted } = require('../events/enrichmentEvents');
@@ -521,6 +548,15 @@ function publishTradeEvent(eventType, req, payload) {
   });
 }
 
+// Media handlers are shared by the browser and the public v1 API.
+function sendTradeMediaError(req, res, status, message) {
+  if (isV1Request(req)) {
+    const code = status === 404 ? 'NOT_FOUND' : status === 403 ? 'FORBIDDEN' : 'BAD_REQUEST';
+    return sendV1Error(res, status, code, message);
+  }
+  return res.status(status).json({ error: message });
+}
+
 const tradeController = {
   async getUserTrades(req, res, next) {
     const requestStartTime = Date.now();
@@ -577,18 +613,29 @@ const tradeController = {
       const trades = await TradeQueries.findByUser(req.user.id, filters);
       console.log("[PERF] TradeQueries.findByUser completed, elapsed");
 
+      // Run live quote hydration and playbook review summary lookup in parallel
       const hydrationPromise = hydrateOpenTradePrices(trades, req.user.id);
-      await withTimeout(
-        hydrationPromise,
-        TRADE_LIST_QUOTE_BUDGET_MS,
-        'Trade list quote hydration'
-      ).catch(error => {
-        // The provider promise continues warming the shared cache after the
-        // response budget expires; only unexpected errors need logging here.
-        if (error.code !== 'ETIMEOUT') {
-          console.warn("[TRADE-LIST] Quote hydration wait failed");
-        }
-      });
+      const tradeReviewPromise = Playbook.getTradeReviewSummaries(
+        req.user.id,
+        trades.map(trade => trade.id)
+      );
+
+      const [, tradeReviewRows] = await Promise.all([
+        withTimeout(
+          hydrationPromise,
+          TRADE_LIST_QUOTE_BUDGET_MS,
+          'Trade list quote hydration'
+        ).catch(error => {
+          // The provider promise continues warming the shared cache after the
+          // response budget expires; only unexpected errors need logging here.
+          if (error.code !== 'ETIMEOUT') {
+            console.warn('[TradeTally] Operation status');
+          }
+        }),
+        tradeReviewPromise
+      ]);
+
+      const tradeReviewMap = new Map(tradeReviewRows.map(review => [review.trade_id, review]));
 
       // Map snake_case database fields to camelCase for API response
       trades.forEach(trade => {
@@ -610,15 +657,6 @@ const tradeController = {
         if (trade.quality_score !== undefined) trade.qualityScore = trade.quality_score;
         if (trade.quality_metrics !== undefined) trade.qualityMetrics = trade.quality_metrics;
         enrichOpenTradePnL(trade);
-      });
-
-      const tradeReviewRows = await Playbook.getTradeReviewSummaries(
-        req.user.id,
-        trades.map(trade => trade.id)
-      );
-      const tradeReviewMap = new Map(tradeReviewRows.map(review => [review.trade_id, review]));
-
-      trades.forEach(trade => {
         const review = tradeReviewMap.get(trade.id);
         trade.playbookId = review?.playbook_id || null;
         trade.playbookReview = mapTradeReviewSummary(review);
@@ -1939,7 +1977,27 @@ const tradeController = {
   async checkImportRequirements(req, res, next) {
     try {
       // Get user's trading accounts
-      const accounts = await Account.findByUser(req.user.id);
+      let accounts = await Account.findByUser(req.user.id);
+
+      // Keep the Sample Account out of the picker while it holds only sample
+      // trades. When it was a new user's only account, the picker forced them
+      // to file real imports under it, mixing real and sample trades. Accounts
+      // that users renamed or already import into stay listed.
+      const { SAMPLE_ACCOUNT_IDENTIFIER, SAMPLE_ACCOUNT_NAME } = require('../services/sampleDataService');
+      const sampleAccount = accounts.find(a =>
+        a.account_identifier === SAMPLE_ACCOUNT_IDENTIFIER && a.account_name === SAMPLE_ACCOUNT_NAME
+      );
+      if (sampleAccount) {
+        const realOnSample = await db.query(
+          `SELECT 1 FROM trades
+            WHERE user_id = $1 AND account_identifier = $2 AND COALESCE(broker, '') <> 'Sample'
+            LIMIT 1`,
+          [req.user.id, SAMPLE_ACCOUNT_IDENTIFIER]
+        );
+        if (realOnSample.rows.length === 0) {
+          accounts = accounts.filter(a => a !== sampleAccount);
+        }
+      }
 
       res.json({
         requiresAccountSelection: accounts.length > 0,
@@ -1962,8 +2020,10 @@ const tradeController = {
         return res.status(400).json({ error: 'No file uploaded' });
       }
 
-      const result = detectImportAccounts(req.file.buffer, req.file.originalname);
-      res.json(result);
+      const upload = normalizeUploadedImport(req, res);
+      if (!upload) return;
+      const result = detectImportAccounts(upload.buffer, upload.fileName);
+      res.json({ ...result, fileName: upload.originalFileName, sourceFormat: upload.sourceFormat });
     } catch (error) {
       console.error('Import account analysis error:');
       next(error);
@@ -1983,7 +2043,9 @@ const tradeController = {
       }
 
       const { broker = 'auto' } = req.body;
-      const fileBuffer = normalizeCsvBuffer(req.file.buffer);
+      const upload = normalizeUploadedImport(req, res);
+      if (!upload) return;
+      const fileBuffer = normalizeCsvBuffer(upload.buffer);
 
       console.log('Selected broker:');
       console.log('File name:');
@@ -2021,7 +2083,10 @@ const tradeController = {
         detectedHeaders: detectedHeaders.slice(0, 30), // Limit headers to first 30
         rowCount,
         fileName: req.file.originalname,
-        fileSize: req.file.size
+        fileSize: req.file.size,
+        sourceFormat: upload.sourceFormat,
+        sheetName: upload.sheetName || null,
+        archiveEntry: upload.archiveEntry || null
       };
 
       console.log('Validation result:');
@@ -2045,6 +2110,14 @@ const tradeController = {
       if (!req.file) {
         console.log('ERROR: No file found in request');
         return res.status(400).json({ error: 'No file uploaded' });
+      }
+
+      const upload = normalizeUploadedImport(req, res);
+      if (!upload) return;
+      if (upload.sourceFormat !== 'text') {
+        console.log(`Converted ${upload.sourceFormat} upload "${upload.originalFileName}" to CSV` +
+          (upload.sheetName ? ` (sheet "${upload.sheetName}")` : '') +
+          (upload.archiveEntry ? ` (archive entry "${upload.archiveEntry}")` : ''));
       }
 
       const importId = uuidv4();
@@ -2125,8 +2198,10 @@ const tradeController = {
       // Copy file buffer and metadata to prevent issues if request is cleaned up
       // UTF-16 exports are converted to UTF-8 so detection, parsing and the
       // diagnostics we store all see the same text.
-      const fileBuffer = normalizeCsvBuffer(Buffer.from(req.file.buffer));
-      const fileName = req.file.originalname;
+      const fileBuffer = normalizeCsvBuffer(Buffer.from(upload.buffer));
+      // Parsers that key off the file name (Sierra Chart account names) get
+      // the extracted/converted name; import_logs above keeps the original.
+      const fileName = upload.fileName;
       const fileUserId = req.user.id;
 
       // Ensure import continues in background regardless of client connection
@@ -2341,6 +2416,8 @@ const tradeController = {
             importId,
             userTimezone,
             sourceTimezone,
+            // This is the actual import worker, never the preview path.
+            reconcile_ibkr_records: accountMode === 'none' ? undefined : require('../services/brokerSync/ibkrReconciliation').reconcileImportRecords,
             tradeGroupingSettings: {
               enabled: userSettings.enable_trade_grouping ?? true,
               timeGapMinutes: userSettings.trade_grouping_time_gap_minutes ?? 60
@@ -2672,10 +2749,26 @@ const tradeController = {
             // Continue without applying fees
           }
 
-          let imported = 0;
+          let imported = parseResult.ibkr_reconciliation?.updated || 0;
           let failed = 0;
-          let duplicates = 0;
+          let duplicates = parseResult.ibkr_reconciliation?.duplicates || 0;
           const failedTrades = [];
+          // Warnings that concern one trade, linked to the stored row so the
+          // results modal can take the user straight to it.
+          const tradeWarnings = [];
+          const recordTradeWarnings = (tradeId, tradeData) => {
+            if (!tradeId || !Array.isArray(tradeData?.importWarnings)) return;
+            for (const warning of tradeData.importWarnings) {
+              tradeWarnings.push({
+                tradeId,
+                symbol: tradeData.symbol,
+                side: tradeData.side,
+                quantity: tradeData.quantity,
+                entryTime: tradeData.entryTime,
+                ...warning
+              });
+            }
+          };
 
           // Clear timeout since we're proceeding normally
           clearTimeout(importTimeout);
@@ -2802,11 +2895,12 @@ const tradeController = {
 
                 // Omitting imported notes must not erase notes the user has
                 // already written on an existing trade.
-                if (!includeImportedNotes) {
+                if (!includeImportedNotes || ['ibkr', 'captrader'].includes(tradeData.broker)) {
                   delete cleanTradeData.notes;
                 }
 
                 await Trade.update(tradeData.existingTradeId, req.user.id, cleanTradeData, { skipAchievements: true, skipApiCalls: true, skipOptionGrouping: true });
+                recordTradeWarnings(tradeData.existingTradeId, tradeData);
               } else {
                 // Add import ID to track which import this trade came from
                 tradeData.importId = importId;
@@ -2816,12 +2910,13 @@ const tradeController = {
                 if (!includeImportedNotes) {
                   tradeData.notes = '';
                 }
-                await Trade.create(req.user.id, tradeData, {
+                const createdTrade = await Trade.create(req.user.id, tradeData, {
                   skipAchievements: true,
                   skipApiCalls: true,
                   skipOptionGrouping: true,
                   skipStrategyClassification: leaveImportedStrategyBlank
                 });
+                recordTradeWarnings(createdTrade?.id, tradeData);
               }
               imported++;
             } catch (error) {
@@ -2863,6 +2958,7 @@ const tradeController = {
               invalidRows: parseDiagnostics.invalidRows,
               skippedReasons: parseDiagnostics.skippedReasons?.slice(0, 50) || [], // Limit to first 50 skip reasons
               warnings: parseDiagnostics.warnings || [],
+              trade_warnings: tradeWarnings,
               detectedBroker: parseDiagnostics.detectedBroker,
               selectedBroker: parseDiagnostics.selectedBroker,
               headerAnalysis: parseDiagnostics.headerAnalysis,
@@ -2928,6 +3024,13 @@ const tradeController = {
             failed,
             duplicates
           }, { source: 'app.import', userId: fileUserId });
+
+          // The user's own trades are in: drop any sample trades so example
+          // stock trades never sit beside them. Best-effort and never throws.
+          if (imported > 0) {
+            const SampleDataService = require('../services/sampleDataService');
+            await SampleDataService.removeAfterRealImport(fileUserId, { source: 'csv_import' });
+          }
 
           if (imported > 0) {
             await OptionStrategyGroupingService.rebuildUserGroupsSafe(fileUserId, 'CSV import');
@@ -3202,106 +3305,106 @@ const tradeController = {
       const symbols = [...new Set(stockPositions.map(p => p.symbol))];
       console.log("Symbols to get quotes for");
 
-      // Fetch Alpaca quotes for option positions (independent of Finnhub)
+      // Fetch Alpaca option quotes and Finnhub stock/futures quotes in parallel
       let alpacaQuotes = {};
       let pendingOptionPositionKeys = new Set();
-      const optionPositions = Object.values(positionMap).filter(p => p.instrumentType === 'option');
-      if (optionPositions.length > 0 && alpacaMarketData.isConfigured()) {
-        const positionsWithKeys = optionPositions.map(p => ({
-          ...p,
-          // position_key is the positionMap key, so alpacaQuotes lookups by
-          // posKey stay consistent without recomputing.
-          _positionKey: p.position_key
-        }));
-
-        try {
-          console.log("[ALPACA] Fetching quotes");
-          alpacaQuotes = await timeAsyncOperation('openPositions.alpacaQuoteFetch', () => withTimeout(
-            alpacaMarketData.getOptionSnapshots(positionsWithKeys),
-            OPEN_POSITIONS_ALPACA_TIMEOUT_MS,
-            'Open positions Alpaca quote fetch'
-          ));
-          console.log("[ALPACA] Received quotes");
-        } catch (alpacaError) {
-          if (alpacaError.code === 'ETIMEOUT') {
-            pendingOptionPositionKeys = new Set(positionsWithKeys.map(position => position._positionKey));
-          }
-          console.error("[ALPACA] Failed to fetch option quotes");
-        }
-      } else if (optionPositions.length > 0) {
-        console.log('[ALPACA] Alpaca not configured, skipping option quotes');
-      }
-
-      // Fetch stock/futures quotes from Finnhub
       let quotes = {};
       let pendingStockSymbols = new Set();
-      if (symbols.length > 0 && finnhub.isConfigured()) {
-        try {
-          // Try cached prices from price_monitoring first, fallback to Finnhub for uncached
-          console.log('Checking price_monitoring cache for position quotes...');
-          const cacheResult = await timeAsyncOperation('openPositions.priceMonitoringCacheLookup', () => db.query(
-            `SELECT symbol, current_price, previous_price, price_change, percent_change,
-                    high_of_day, low_of_day, open_price
-             FROM price_monitoring
-             WHERE symbol = ANY($1)
-               AND last_updated > NOW() - INTERVAL '2 minutes'
-               AND data_source IS DISTINCT FROM 'coingecko'`,
-            [symbols]
-          ));
+      const optionPositions = Object.values(positionMap).filter(p => p.instrumentType === 'option');
 
-          for (const row of cacheResult.rows) {
-            quotes[row.symbol] = {
-              c: parseFloat(row.current_price),
-              pc: parseFloat(row.previous_price) || 0,
-              d: parseFloat(row.price_change) || 0,
-              dp: parseFloat(row.percent_change) || 0,
-              h: row.high_of_day ? parseFloat(row.high_of_day) : null,
-              l: row.low_of_day ? parseFloat(row.low_of_day) : null,
-              o: row.open_price ? parseFloat(row.open_price) : null
-            };
+      const fetchOptionQuotesTask = async () => {
+        if (optionPositions.length > 0 && alpacaMarketData.isConfigured()) {
+          const positionsWithKeys = optionPositions.map(p => ({
+            ...p,
+            // position_key is the positionMap key, so alpacaQuotes lookups by
+            // posKey stay consistent without recomputing.
+            _positionKey: p.position_key
+          }));
+
+          try {
+            console.log('[TradeTally] Operation status');
+            alpacaQuotes = await timeAsyncOperation('openPositions.alpacaQuoteFetch', () => withTimeout(
+              alpacaMarketData.getOptionSnapshots(positionsWithKeys),
+              OPEN_POSITIONS_ALPACA_TIMEOUT_MS,
+              'Open positions Alpaca quote fetch'
+            ));
+            console.log('[TradeTally] Operation status');
+          } catch (alpacaError) {
+            if (alpacaError.code === 'ETIMEOUT') {
+              pendingOptionPositionKeys = new Set(positionsWithKeys.map(position => position._positionKey));
+            }
+            console.error('[TradeTally] Operation status');
           }
+        } else if (optionPositions.length > 0) {
+          console.log('[TradeTally] Operation status');
+        }
+      };
 
-          const cachedCount = Object.keys(quotes).length;
-          const uncachedSymbols = symbols.filter(s => !quotes[s]);
-          console.log("Price cache");
+      const fetchStockQuotesTask = async () => {
+        if (symbols.length > 0 && finnhub.isConfigured()) {
+          try {
+            // Try cached prices from price_monitoring first, fallback to Finnhub for uncached
+            const cacheResult = await timeAsyncOperation('openPositions.priceMonitoringCacheLookup', () => db.query(
+              `SELECT symbol, current_price, previous_price, price_change, percent_change,
+                      high_of_day, low_of_day, open_price
+               FROM price_monitoring
+               WHERE symbol = ANY($1)
+                 AND last_updated > NOW() - INTERVAL '2 minutes' AND data_source IS DISTINCT FROM 'coingecko'`,
+              [symbols]
+            ));
 
-          // Fallback to Finnhub for any uncached symbols
-          if (uncachedSymbols.length > 0) {
-            console.log("Fetching uncached symbols from Finnhub");
-            try {
-              const freshQuotes = await timeAsyncOperation('openPositions.finnhubQuoteFetch', () => withTimeout(
-                finnhub.getBatchQuotes(uncachedSymbols, {
-                  source: 'open_positions',
-                  assetType: 'stock',
-                  priority: 0,
-                  userId: req.user.id,
-                  maxQueueWaitMs: OPEN_POSITIONS_FINNHUB_TIMEOUT_MS
-                }),
-                OPEN_POSITIONS_FINNHUB_TIMEOUT_MS,
-                'Open positions Finnhub quote fetch'
-              ));
-              Object.assign(quotes, freshQuotes);
-              const quoteFailures = freshQuotes?._failures || {};
-              for (const [symbol, failure] of Object.entries(quoteFailures)) {
-                if (failure?.code === 'FINNHUB_SCHEDULER_TIMEOUT' || failure?.code === 'FINNHUB_SCHEDULER_SKIPPED') {
-                  pendingStockSymbols.add(symbol);
+            for (const row of cacheResult.rows) {
+              quotes[row.symbol] = {
+                c: parseFloat(row.current_price),
+                pc: parseFloat(row.previous_price) || 0,
+                d: parseFloat(row.price_change) || 0,
+                dp: parseFloat(row.percent_change) || 0,
+                h: row.high_of_day ? parseFloat(row.high_of_day) : null,
+                l: row.low_of_day ? parseFloat(row.low_of_day) : null,
+                o: row.open_price ? parseFloat(row.open_price) : null
+              };
+            }
+
+            const uncachedSymbols = symbols.filter(s => !quotes[s]);
+
+            // Fallback to Finnhub for any uncached symbols
+            if (uncachedSymbols.length > 0) {
+              try {
+                const freshQuotes = await timeAsyncOperation('openPositions.finnhubQuoteFetch', () => withTimeout(
+                  finnhub.getBatchQuotes(uncachedSymbols, {
+                    source: 'open_positions',
+                    assetType: 'stock',
+                    priority: 0,
+                    userId: req.user.id,
+                    maxQueueWaitMs: OPEN_POSITIONS_FINNHUB_TIMEOUT_MS
+                  }),
+                  OPEN_POSITIONS_FINNHUB_TIMEOUT_MS,
+                  'Open positions Finnhub quote fetch'
+                ));
+                Object.assign(quotes, freshQuotes);
+                const quoteFailures = freshQuotes?._failures || {};
+                for (const [symbol, failure] of Object.entries(quoteFailures)) {
+                  if (failure?.code === 'FINNHUB_SCHEDULER_TIMEOUT' || failure?.code === 'FINNHUB_SCHEDULER_SKIPPED') {
+                    pendingStockSymbols.add(symbol);
+                  }
+                }
+              } catch (quoteError) {
+                if (quoteError.code === 'ETIMEOUT') {
+                  pendingStockSymbols = new Set(uncachedSymbols);
+                } else {
+                  console.error('[TradeTally] Operation status');
                 }
               }
-            } catch (quoteError) {
-              if (quoteError.code === 'ETIMEOUT') {
-                pendingStockSymbols = new Set(uncachedSymbols);
-              } else {
-                console.error("Failed to get stock quotes");
-              }
             }
+          } catch (quoteError) {
+            console.error('Failed to get stock quotes:', quoteError.message);
           }
-          console.log("Received quotes");
-        } catch (quoteError) {
-          console.error("Failed to get stock quotes");
+        } else if (symbols.length > 0) {
+          console.log('[TradeTally] Operation status');
         }
-      } else if (symbols.length > 0) {
-        console.log('Finnhub not configured, skipping stock quotes');
-      }
+      };
+
+      await Promise.all([fetchOptionQuotesTask(), fetchStockQuotesTask()]);
 
       // Aggregates across currencies are only meaningful once normalised, so
       // resolve the account's display currency and a rate per position. Rows
@@ -3790,8 +3893,8 @@ const tradeController = {
 
       const cached = cache.get(cacheKey);
       if (cached) {
-        console.log("[CACHE] Analytics cache hit");
-        return res.json(await convertForDisplay(req, cached));
+        console.log('[TradeTally] Operation status');
+        return res.json(await withPerformanceScore(req, cached));
       }
 
       console.log("[CACHE] Analytics cache miss");
@@ -3816,7 +3919,7 @@ const tradeController = {
         return computed;
       });
 
-      res.json(await convertForDisplay(req, analytics));
+      res.json(await withPerformanceScore(req, analytics));
     } catch (error) {
       console.error("Analytics error");
       next(error);
@@ -3845,6 +3948,29 @@ const tradeController = {
       res.json(await convertForDisplay(req, analytics));
     } catch (error) {
       console.error("[ERROR] Partial exit analytics error");
+      next(error);
+    }
+  },
+
+  /**
+   * First diagnosis after an import (biggest net leak or strongest edge).
+   * GET /api/trades/import-insight?importId=<uuid>
+   */
+  async getImportInsight(req, res, next) {
+    try {
+      const ImportInsightService = require('../services/importInsightService');
+      const rawImportId = typeof req.query.importId === 'string' ? req.query.importId.trim() : '';
+      let importId = null;
+      if (rawImportId) {
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawImportId)) {
+          return res.status(400).json({ error: 'Invalid importId format' });
+        }
+        importId = rawImportId;
+      }
+      const result = await ImportInsightService.getImportInsight(req.user.id, { importId });
+      res.json(result);
+    } catch (error) {
+      console.error('[ERROR] Import insight error:', error);
       next(error);
     }
   },
@@ -4615,7 +4741,16 @@ const tradeController = {
           error: error.message
         });
       }
-      
+
+      // Services mark "no provider available / provider down" as 503 so it is
+      // not logged and surfaced as an application fault.
+      if (error.statusCode === 503) {
+        return res.status(503).json({
+          error: 'Chart data unavailable',
+          message: error.message
+        });
+      }
+
       res.status(500).json({
         error: 'Failed to fetch chart data',
         message: error.message
@@ -4688,11 +4823,11 @@ const tradeController = {
       // Verify trade belongs to user (findById also returns public trades — reject those)
       const trade = await Trade.findById(tradeId, req.user.id);
       if (!trade || trade.user_id !== req.user.id) {
-        return res.status(404).json({ error: 'Trade not found' });
+        return sendTradeMediaError(req, res, 404, 'Trade not found');
       }
 
       if (!req.files || req.files.length === 0) {
-        return res.status(400).json({ error: 'No images uploaded' });
+        return sendTradeMediaError(req, res, 400, 'No images uploaded');
       }
 
       const uploadsDir = path.join(__dirname, '../../uploads/trades');
@@ -4700,6 +4835,7 @@ const tradeController = {
 
       // Process each uploaded image
       for (const file of req.files) {
+        let saved_image;
         try {
           // Validate image
           await imageProcessor.validateImage(file.buffer);
@@ -4714,6 +4850,7 @@ const tradeController = {
 
           // Save to disk
           const savedImage = await imageProcessor.saveImage(processedImage, uploadsDir);
+          saved_image = savedImage;
 
           // Save to database
           const attachmentData = {
@@ -4725,7 +4862,12 @@ const tradeController = {
 
           const attachment = await Trade.addAttachment(tradeId, attachmentData);
           
-          processedImages.push({
+          processedImages.push(isV1Request(req) ? {
+            ...attachment,
+            original_size: savedImage.originalSize,
+            compressed_size: savedImage.size,
+            compression_ratio: savedImage.compressionRatio
+          } : {
             ...attachment,
             originalSize: savedImage.originalSize,
             compressedSize: savedImage.size,
@@ -4733,7 +4875,9 @@ const tradeController = {
           });
 
         } catch (error) {
-          console.error("Failed to process image %s");
+          // A failed DB insert must not leave an unreferenced file on disk.
+          if (saved_image) await imageProcessor.deleteImage(saved_image.filePath);
+          console.error('[TradeTally] Operation status');
           processedImages.push({
             filename: file.originalname,
             error: error.message
@@ -4741,11 +4885,29 @@ const tradeController = {
         }
       }
 
+      const successful_uploads = processedImages.filter(img => !img.error).length;
+      if (successful_uploads > 0) {
+        await AnalyticsCache.invalidate(req.user.id);
+        publishTradeEvent('trade.updated', req, { tradeId });
+      }
+
+      if (isV1Request(req)) {
+        if (successful_uploads === 0) {
+          return sendV1Error(res, 422, 'IMAGE_UPLOAD_FAILED', 'No images could be processed', { images: processedImages });
+        }
+        return res.json({
+          message: 'Images processed successfully',
+          images: processedImages,
+          total_images: processedImages.length,
+          successful_uploads
+        });
+      }
+
       res.json({
         message: 'Images processed successfully',
         images: processedImages,
         totalImages: processedImages.length,
-        successfulUploads: processedImages.filter(img => !img.error).length
+        successfulUploads: successful_uploads
       });
 
     } catch (error) {
@@ -4755,12 +4917,13 @@ const tradeController = {
 
   async getTradeImage(req, res, next) {
     try {
-      const { id: tradeId, filename } = req.params;
+      const tradeId = req.params.id;
+      const filename = req.params.image_id ?? req.params.filename;
 
       // Sanitize filename to prevent path traversal attacks
       const sanitizedFilename = path.basename(filename);
       if (sanitizedFilename !== filename || filename.includes('..')) {
-        return res.status(400).json({ error: 'Invalid filename' });
+        return sendTradeMediaError(req, res, 400, 'Invalid filename');
       }
 
       // Identity is supplied only by cookie/header authentication middleware.
@@ -4771,13 +4934,17 @@ const tradeController = {
         SELECT ta.*, t.is_public, t.user_id
         FROM trade_attachments ta
         JOIN trades t ON ta.trade_id = t.id
-        WHERE ta.trade_id = $1 AND ta.file_url LIKE $2
+        WHERE ta.trade_id = $1 AND ta.file_url IN ($2, $3)
       `;
 
-      const attachmentResult = await db.query(attachmentQuery, [tradeId, `%${sanitizedFilename}`]);
+      const attachmentResult = await db.query(attachmentQuery, [
+        tradeId,
+        `/api/trades/${tradeId}/images/${sanitizedFilename}`,
+        `/api/v1/trades/${tradeId}/images/${sanitizedFilename}`
+      ]);
 
       if (attachmentResult.rows.length === 0) {
-        return res.status(404).json({ error: 'Image not found' });
+        return sendTradeMediaError(req, res, 404, 'Image not found');
       }
 
       const attachment = attachmentResult.rows[0];
@@ -4786,7 +4953,8 @@ const tradeController = {
       const hasAccess = attachment.is_public || (user && user.id === attachment.user_id);
 
       if (!hasAccess) {
-        return res.status(403).json({ error: 'Access denied' });
+        console.log('[TradeTally] Operation status');
+        return sendTradeMediaError(req, res, 403, 'Access denied');
       }
 
       // Build and validate file path to prevent path traversal
@@ -4796,14 +4964,14 @@ const tradeController = {
 
       // Verify the resolved path is within the uploads directory
       if (!resolvedPath.startsWith(uploadsDir + path.sep) && resolvedPath !== uploadsDir) {
-        return res.status(400).json({ error: 'Invalid file path' });
+        return sendTradeMediaError(req, res, 400, 'Invalid file path');
       }
 
       // Check if file exists
       try {
         await fs.access(resolvedPath);
       } catch (error) {
-        return res.status(404).json({ error: 'Image file not found on disk' });
+        return sendTradeMediaError(req, res, 404, 'Image file not found on disk');
       }
 
       // Set appropriate headers
@@ -4816,7 +4984,7 @@ const tradeController = {
       );
 
       // Send file
-      res.sendFile(resolvedPath);
+      res.sendFile(sanitizedFilename, { root: uploadsDir });
 
     } catch (error) {
       next(error);
@@ -4825,24 +4993,25 @@ const tradeController = {
 
   async deleteTradeImage(req, res, next) {
     try {
-      const { id: tradeId, attachmentId } = req.params;
+      const tradeId = req.params.id;
+      const attachmentId = req.params.image_id ?? req.params.attachmentId;
       
       // Verify trade belongs to user
       const trade = await Trade.findById(tradeId, req.user.id);
-      if (!trade) {
-        return res.status(404).json({ error: 'Trade not found' });
+      if (!trade || trade.user_id !== req.user.id) {
+        return sendTradeMediaError(req, res, 404, 'Trade not found');
       }
 
       // Get attachment details before deletion
       const attachmentQuery = `
         SELECT ta.* FROM trade_attachments ta
         JOIN trades t ON ta.trade_id = t.id
-        WHERE ta.id = $1 AND t.user_id = $2
+        WHERE ta.id = $1 AND t.user_id = $2 AND ta.trade_id = $3
       `;
-      const attachmentResult = await db.query(attachmentQuery, [attachmentId, req.user.id]);
+      const attachmentResult = await db.query(attachmentQuery, [attachmentId, req.user.id, tradeId]);
       
       if (attachmentResult.rows.length === 0) {
-        return res.status(404).json({ error: 'Image not found' });
+        return sendTradeMediaError(req, res, 404, 'Image not found');
       }
 
       const attachment = attachmentResult.rows[0];
@@ -4855,6 +5024,8 @@ const tradeController = {
       const filePath = path.join(__dirname, '../../uploads/trades', filename);
       await imageProcessor.deleteImage(filePath);
 
+      await AnalyticsCache.invalidate(req.user.id);
+      publishTradeEvent('trade.updated', req, { tradeId });
       res.json({ message: 'Image deleted successfully' });
 
     } catch (error) {
@@ -4866,17 +5037,29 @@ const tradeController = {
   async addTradeChart(req, res, next) {
     try {
       const tradeId = req.params.id;
-      const { chartUrl, chartTitle } = req.body;
+      const chartUrl = req.body?.chart_url ?? req.body?.chartUrl;
+      const chartTitle = req.body?.chart_title ?? req.body?.chartTitle;
 
       // Validate chart URL
       if (!chartUrl || typeof chartUrl !== 'string' || chartUrl.trim().length === 0) {
-        return res.status(400).json({ error: 'Chart URL is required' });
+        return sendTradeMediaError(req, res, 400, 'Chart URL is required');
+      }
+      // Same rules as the bulk chart endpoint: the link is rendered into an
+      // href, so only http(s) without embedded credentials is accepted.
+      let parsedChartUrl;
+      try { parsedChartUrl = new URL(chartUrl.trim()); } catch (_) { /* rejected below */ }
+      if (chartUrl.length > 1000 || !parsedChartUrl ||
+          !['http:', 'https:'].includes(parsedChartUrl.protocol) || parsedChartUrl.username || parsedChartUrl.password) {
+        return sendTradeMediaError(req, res, 400, 'Enter a valid HTTP or HTTPS chart link');
+      }
+      if (chartTitle != null && (typeof chartTitle !== 'string' || chartTitle.length > 255)) {
+        return sendTradeMediaError(req, res, 400, 'Chart title must be a string of at most 255 characters');
       }
 
       // Verify trade belongs to user (findById also returns public trades — reject those)
       const trade = await Trade.findById(tradeId, req.user.id);
       if (!trade || trade.user_id !== req.user.id) {
-        return res.status(404).json({ error: 'Trade not found' });
+        return sendTradeMediaError(req, res, 404, 'Trade not found');
       }
 
       // Add chart to database
@@ -4886,9 +5069,11 @@ const tradeController = {
       };
 
       const chart = await Trade.addChart(tradeId, chartData);
+      await AnalyticsCache.invalidate(req.user.id);
+      publishTradeEvent('trade.updated', req, { tradeId });
 
       // Convert to camelCase for frontend consistency
-      const chartResponse = {
+      const chartResponse = isV1Request(req) ? chart : {
         id: chart.id,
         chartUrl: chart.chart_url,
         chartTitle: chart.chart_title,
@@ -5164,6 +5349,25 @@ const tradeController = {
 
     } catch (error) {
       console.error("[ENRICHMENT ERROR] Force complete enrichment failed");
+      next(error);
+    }
+  },
+
+  // Clears the import warnings flag on a trade once the user has looked at it.
+  async dismissImportWarnings(req, res, next) {
+    try {
+      const result = await db.query(
+        `UPDATE trades
+         SET import_warnings = NULL, updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1 AND user_id = $2
+         RETURNING id`,
+        [req.params.id, req.user.id]
+      );
+      if (result.rows.length === 0) {
+        return res.status(404).json({ error: 'Trade not found' });
+      }
+      res.json({ success: true, id: result.rows[0].id });
+    } catch (error) {
       next(error);
     }
   },

@@ -1,4 +1,4 @@
-const { isExecutionDuplicate } = require('../dedup');
+const { isExecutionDuplicate, isReversalSplitDuplicate, openQuantityFromStoredExecutions } = require('../dedup');
 const { extractAccountFromRecord } = require('../detect');
 const { cleanString, parseDateTime, parseNumeric, parseInteger } = require('../shared');
 
@@ -297,8 +297,10 @@ async function parseQuestradeTransactions(records, existingPositions = {}, conte
     // Check for existing position
     const existingPosition = existingPositions[firstTx.symbol] || existingPositions[symbolKey];
     if (existingPosition) {
-      currentPosition = existingPosition.side === 'long' ? existingPosition.quantity : -existingPosition.quantity;
-      console.log(`  → Starting with existing [detail omitted] position: [detail omitted] @ $[detail omitted]`);
+      // trades.quantity is the total entered; start from what is still open.
+      const openQuantity = openQuantityFromStoredExecutions(existingPosition.executions, existingPosition.side) ?? existingPosition.quantity;
+      currentPosition = existingPosition.side === 'long' ? openQuantity : -openQuantity;
+      console.log('[TradeTally] Operation status');
 
       // Initialize currentTrade from the existing position so we don't create duplicate trades
       currentTrade = {
@@ -307,7 +309,7 @@ async function parseQuestradeTransactions(records, existingPositions = {}, conte
         tradeDate: existingPosition.tradeDate,
         entryTime: existingPosition.entryTime,
         entryPrice: existingPosition.entryPrice,
-        quantity: existingPosition.quantity,
+        quantity: openQuantity,
         side: existingPosition.side,
         commission: existingPosition.commission || 0,
         fees: 0,
@@ -340,8 +342,11 @@ async function parseQuestradeTransactions(records, existingPositions = {}, conte
         price: transaction.price,
         action: transaction.action
       };
-      const isDuplicate = isExecutionDuplicate(executionToCheck, symbolKey, context);
-      console.log(`  [DUPLICATE CHECK] [detail omitted] [detail omitted] @ $[detail omitted] at [detail omitted] → [detail omitted]`);
+      // A reversal fill is stored as a closing leg plus an opening leg, so it
+      // also counts as a duplicate when those stored legs add up to it.
+      const isDuplicate = isExecutionDuplicate(executionToCheck, symbolKey, context)
+        || isReversalSplitDuplicate(executionToCheck, [symbolKey], context);
+      console.log('[TradeTally] Operation status');
       if (isDuplicate) {
         console.log(`  [SKIP] Duplicate execution: [detail omitted] [detail omitted] @ $[detail omitted]`);
         continue; // Skip this transaction entirely

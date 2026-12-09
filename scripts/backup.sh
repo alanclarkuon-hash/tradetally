@@ -133,6 +133,35 @@ detect_mode() {
     fi
 }
 
+read_env_file() {
+    local env_file="$1" line key value
+    local dq_re='^"(.*)"[[:space:]]*(#.*)?$'
+    local sq_re="^'(.*)'[[:space:]]*(#.*)?$"
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%$'\r'}"
+        line="${line#"${line%%[![:space:]]*}"}"
+        case "$line" in ''|'#'*) continue ;; esac
+        line="${line#export }"
+        key="${line%%=*}"
+        [ "$key" = "$line" ] && continue
+        key="${key%"${key##*[![:space:]]}"}"
+        case "$key" in
+            DB_HOST|DB_PORT|DB_USER|DB_PASSWORD|DB_NAME) ;;
+            *) continue ;;
+        esac
+        value="${line#*=}"
+        value="${value#"${value%%[![:space:]]*}"}"
+        if [[ "$value" =~ $dq_re ]] || [[ "$value" =~ $sq_re ]]; then
+            value="${BASH_REMATCH[1]}"
+        else
+            value="${value%%[[:space:]]#*}"
+            value="${value%"${value##*[![:space:]]}"}"
+        fi
+        printf -v "$key" '%s' "$value"
+        export "$key"
+    done < "$env_file"
+}
+
 # Load environment variables from .env file if available
 load_env() {
     local env_file=""
@@ -149,9 +178,7 @@ load_env() {
     if [ -n "$env_file" ]; then
         log_info "Loading environment from $env_file"
         # Export variables from .env file, ignoring comments and empty lines
-        set -a
-        . "$env_file"
-        set +a
+        read_env_file "$env_file"
     fi
 }
 
@@ -309,11 +336,24 @@ backup_config() {
             local filename=$(basename "$file")
             if [[ "$filename" == ".env" ]]; then
                 # Create sanitized version (mask passwords/secrets)
-                sed -e 's/\(PASSWORD=\).*/\1***MASKED***/g' \
-                    -e 's/\(SECRET=\).*/\1***MASKED***/g' \
-                    -e 's/\(API_KEY=\).*/\1***MASKED***/g' \
-                    -e 's/\(ENCRYPTION_KEY=\).*/\1***MASKED***/g' \
-                    "$file" > "$TEMP_DIR/config/${filename}.sanitized"
+                awk '
+                    {
+                        line = $0
+                        probe = line
+                        sub(/^[[:space:]]*#?[[:space:]]*(export[[:space:]]+)?/, "", probe)
+                        eq = index(probe, "=")
+                        if (eq > 1) {
+                            key = substr(probe, 1, eq - 1)
+                            val = substr(probe, eq + 1)
+                            ukey = toupper(key)
+                            if (key ~ /^[A-Za-z_][A-Za-z0-9_]*$/ && ukey ~ /(PASS|SECRET|KEY|TOKEN|PRIVATE|CREDENTIAL|DSN|DATABASE_URL)/ && ukey !~ /_PATH$/ && val != "" && val != "\"\"" && val != "\x27\x27") {
+                                prefix = substr(line, 1, length(line) - length(probe))
+                                line = prefix key "=***MASKED***"
+                            }
+                        }
+                        print line
+                    }
+                ' "$file" > "$TEMP_DIR/config/${filename}.sanitized"
                 log_info "Sanitized $file (sensitive values masked)"
             else
                 cp "$file" "$TEMP_DIR/config/"

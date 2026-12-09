@@ -4,6 +4,9 @@ const finnhub = require('../utils/finnhub');
 const historicalPriceCache = require('../utils/historicalPriceCache');
 const { uuidv4 } = require('../utils/uuid');
 const TierService = require('./tierService');
+const MarketDataActivityService = require('./marketDataActivityService');
+const { isExtendedHoursSession, lastExtendedSessionClose, currentRegularSessionStart } = require('../utils/usMarketSchedule');
+const finnhubStream = require('./finnhubStreamService');
 const NotificationPreferenceService = require('./notificationPreferenceService');
 const pushNotificationService = require('./pushNotificationService');
 const EmailService = require('./emailService');
@@ -25,6 +28,28 @@ class PriceMonitoringService {
     this.skippedTicks = 0;
     this.symbolOffset = 0; // Round-robin offset for batching
     this.maxSymbolsPerCycle = parseInt(process.env.PRICE_MONITOR_MAX_SYMBOLS, 10) || 25;
+
+    // Real-time stream (Finnhub WebSocket). Streamed symbols skip REST
+    // polling while they keep trading; everything else is polled as before.
+    this.stream = finnhubStream;
+    this.streamFlushTimer = null;
+    this.streamFlushMs = 3000;
+    // A streamed symbol that has not traded for this long goes back to polling
+    // (2 min matches the open-positions freshness window on price_monitoring).
+    this.streamSilenceFallbackMs = parseInt(process.env.PRICE_MONITOR_STREAM_SILENCE_MS, 10) || 2 * 60 * 1000;
+    // Streamed symbols still get a REST quote this often, to refresh the
+    // previous close, day range and historical_prices row.
+    this.streamRestRefreshMs = parseInt(process.env.PRICE_MONITOR_STREAM_REST_REFRESH_MS, 10) || 15 * 60 * 1000;
+    // symbol -> { previousClose, at }: from the last successful REST quote.
+    // Stream trades only carry a price, so day change is computed from this.
+    this.quoteBaselines = new Map();
+    // symbol -> time a streamed price was last saved to price_monitoring.
+    this.streamWrittenAt = new Map();
+    this.minStreamAlertCheckMs = 10 * 1000;
+    this.lastStreamAlertCheckAt = 0;
+    this.streamAlertTimer = null;
+    this.alertCheckPromise = null;
+    this.alertCheckQueued = false;
   }
 
   getUnsupportedQuoteReason(symbol) {
@@ -69,6 +94,13 @@ class PriceMonitoringService {
       this.monitoringInterval.unref();
     }
 
+    if (this.stream.start()) {
+      this.streamFlushTimer = setInterval(() => {
+        this.flushStreamTrades().catch(error => logger.error('Error flushing streamed prices:', error));
+      }, this.streamFlushMs);
+      this.streamFlushTimer.unref?.();
+    }
+
     console.log(`Price monitoring service started with ${this.intervalMs}ms interval`);
   }
 
@@ -85,6 +117,15 @@ class PriceMonitoringService {
       clearInterval(this.monitoringInterval);
       this.monitoringInterval = null;
     }
+    if (this.streamFlushTimer) {
+      clearInterval(this.streamFlushTimer);
+      this.streamFlushTimer = null;
+    }
+    if (this.streamAlertTimer) {
+      clearTimeout(this.streamAlertTimer);
+      this.streamAlertTimer = null;
+    }
+    this.stream.stop();
 
     console.log('Price monitoring service stopped');
   }
@@ -95,29 +136,36 @@ class PriceMonitoringService {
       running:this.isRunning,batchRunning:!!this.cycleRunning,intervalSeconds:this.intervalMs/1000,
       batchLimit:this.maxSymbolsPerCycle,skippedTicks:this.skippedTicks,
       currentRotation:r?{total:r.keys.length,processed:r.seen.size,startedAt:new Date(r.started).toISOString(),elapsedSeconds:Math.round((Date.now()-r.started)/1000)}:null,
-      lastRotation:this.lastRotation,lastBatch:this.lastBatch};
+      lastRotation:this.lastRotation,lastBatch:this.lastBatch,stream:this.stream.getStatus()};
   }
 
   // Symbols to refresh each cycle. Open-trade symbols are always included
   // because they feed the (free) dashboard open-positions quotes via the
   // price_monitoring cache. Alert, watchlist and holdings symbols are Pro
   // features, so they are only monitored for users who are currently Pro.
+  //
+  // Open trades, watchlists and holdings are further limited to recently
+  // active users (MarketDataActivityService): most open trades on a large
+  // instance are abandoned imports. Active price alerts are exempt because
+  // they notify users who are not looking at the app.
   async getMonitoredSymbols() {
+    const activeUserIds = await MarketDataActivityService.getActiveUserIdArray();
     const [openTradeResult, proFeatureResult] = await Promise.all([
       db.query(`
         SELECT DISTINCT symbol FROM trades
         WHERE exit_price IS NULL AND exit_time IS NULL
-      `),
+          AND ($1::uuid[] IS NULL OR user_id = ANY($1::uuid[]))
+      `, [activeUserIds]),
       db.query(`
-        SELECT DISTINCT symbol, user_id
+        SELECT DISTINCT symbol, user_id, is_alert
         FROM (
-          SELECT symbol, user_id FROM price_alerts WHERE is_active = TRUE
+          SELECT symbol, user_id, TRUE AS is_alert FROM price_alerts WHERE is_active = TRUE
           UNION
-          SELECT wi.symbol, w.user_id
+          SELECT wi.symbol, w.user_id, FALSE AS is_alert
             FROM watchlist_items wi
             JOIN watchlists w ON w.id = wi.watchlist_id
           UNION
-          SELECT symbol, user_id FROM investment_holdings
+          SELECT symbol, user_id, FALSE AS is_alert FROM investment_holdings
         ) AS pro_symbols
       `)
     ]);
@@ -125,14 +173,44 @@ class PriceMonitoringService {
     const proUserIds = new Set(
       await TierService.filterProUserIds(proFeatureResult.rows.map(row => row.user_id))
     );
+    const activeUserSet = activeUserIds ? new Set(activeUserIds) : null;
 
-    const symbols = new Set(openTradeResult.rows.map(row => row.symbol));
-    for (const row of proFeatureResult.rows) {
-      if (proUserIds.has(String(row.user_id))) {
+    // Priority order (the stream takes the first N): active price alerts,
+    // then open trades, then watchlist and holdings symbols.
+    const proRows = proFeatureResult.rows.filter(row => proUserIds.has(String(row.user_id)));
+    const symbols = new Set(proRows.filter(row => row.is_alert).map(row => row.symbol));
+    for (const row of openTradeResult.rows) symbols.add(row.symbol);
+    for (const row of proRows) {
+      if (row.is_alert || !activeUserSet || activeUserSet.has(String(row.user_id))) {
         symbols.add(row.symbol);
       }
     }
     return [...symbols].filter(Boolean);
+  }
+
+  // Outside the 04:00-20:00 ET weekday session equity quotes do not move, so
+  // each equity gets one refresh after the session closes (to capture the
+  // final after-hours print) and is then left alone until pre-market. Crypto
+  // trades around the clock and is served by CoinGecko, so it always stays.
+  async filterOffHoursSymbols(symbols, now = new Date()) {
+    const equities = symbols.filter(symbol => !finnhub.isCryptoSymbol(symbol));
+    if (equities.length === 0) return symbols;
+
+    const secondsSinceClose = (now.getTime() - lastExtendedSessionClose(now).getTime()) / 1000;
+    // last_updated is a timestamp without time zone written with
+    // CURRENT_TIMESTAMP, so compare ages inside the same session clock.
+    const result = await db.query(`
+      SELECT symbol, EXTRACT(EPOCH FROM (NOW()::timestamp - last_updated)) AS age_seconds
+      FROM price_monitoring
+      WHERE symbol = ANY($1::text[])
+    `, [equities]);
+    const refreshedSinceClose = new Set(
+      result.rows
+        .filter(row => row.age_seconds !== null && Number(row.age_seconds) < secondsSinceClose)
+        .map(row => row.symbol)
+    );
+
+    return symbols.filter(symbol => finnhub.isCryptoSymbol(symbol) || !refreshedSinceClose.has(symbol));
   }
 
   async monitorPrices() {
@@ -168,7 +246,11 @@ class PriceMonitoringService {
         const type = row.instrument_type || (finnhub.isCryptoSymbol(row.symbol) ? 'crypto' : 'stock');
         return [priceCacheKey(row.symbol, type), {symbol:row.symbol, type}];
       }));
-      const allSymbols = [...identities.keys()].sort();
+      let allSymbols = [...identities.keys()].sort();
+      if (this.stream.isEnabled()) {
+        this.stream.setSymbols([...identities.values()].filter(v => v.type !== 'crypto' && this.isStreamableSymbol(v.symbol)).map(v => v.symbol));
+        allSymbols = allSymbols.filter(key => identities.get(key).type === 'crypto' || !this.isCoveredByStream(identities.get(key).symbol));
+      }
       const signature=JSON.stringify(allSymbols);
       if (!this.rotation || this.rotation.signature!==signature) {
         this.rotation={signature,keys:allSymbols,seen:new Set(),started:Date.now()};
@@ -315,6 +397,10 @@ class PriceMonitoringService {
         return false;
       }
 
+      if (!finnhub.isCryptoSymbol(symbol) && Number(priceData.pc) > 0) {
+        this.quoteBaselines.set(symbol, { previousClose: Number(priceData.pc), at: Date.now() });
+      }
+
       // Success - clear any previous failures
       if (this.failedSymbols.has(key)) {
         logger.info(`${symbol} is now working again via ${dataSource}`);
@@ -332,11 +418,115 @@ class PriceMonitoringService {
     }
   }
 
+  isStreamableSymbol(symbol) {
+    return !finnhub.isCryptoSymbol(symbol) && !this.getUnsupportedQuoteReason(symbol);
+  }
+
+  // A REST quote from today's regular session gives the previous close that
+  // streamed trades are measured against. Earlier quotes may carry the prior
+  // session's close, which would produce a wrong day change (and false
+  // percent-change alerts). Outside regular hours /quote stays on the 16:00
+  // close, so streamed prices are not merged then either.
+  hasSessionBaseline(symbol, now = new Date()) {
+    const sessionStart = currentRegularSessionStart(now);
+    const baseline = this.quoteBaselines.get(symbol);
+    return Boolean(sessionStart && baseline && baseline.at >= sessionStart.getTime());
+  }
+
+  isCoveredByStream(symbol, now = new Date()) {
+    if (!this.hasSessionBaseline(symbol, now)) return false;
+    if (now.getTime() - this.quoteBaselines.get(symbol).at >= this.streamRestRefreshMs) return false;
+    // Covered only once a streamed price has actually been saved recently.
+    const writtenAt = this.streamWrittenAt.get(symbol);
+    if (writtenAt === undefined || now.getTime() - writtenAt > this.streamSilenceFallbackMs) return false;
+    return this.stream.isCovered(symbol, this.streamSilenceFallbackMs);
+  }
+
+  // Write the latest streamed trade per symbol to price_monitoring. Only
+  // during regular hours and only for symbols with a baseline from today's
+  // session; the REST cycle handles everything else.
+  async flushStreamTrades(now = new Date()) {
+    const trades = this.stream.drainTrades();
+    if (trades.size === 0 || !currentRegularSessionStart(now)) return 0;
+
+    const symbols = [];
+    const prices = [];
+    const changes = [];
+    const percents = [];
+    for (const [symbol, { price }] of trades) {
+      if (!this.hasSessionBaseline(symbol, now)) continue;
+      const { previousClose } = this.quoteBaselines.get(symbol);
+      symbols.push(symbol);
+      prices.push(price);
+      changes.push(price - previousClose);
+      percents.push(((price - previousClose) / previousClose) * 100);
+    }
+    if (symbols.length === 0) return 0;
+
+    const result = await db.query(`
+      UPDATE price_monitoring pm SET
+        previous_price = pm.current_price,
+        current_price = v.price,
+        price_change = v.change,
+        percent_change = v.pct,
+        last_updated = CURRENT_TIMESTAMP,
+        data_source = 'finnhub_stream'
+      FROM unnest($1::text[], $2::numeric[], $3::numeric[], $4::numeric[]) AS v(symbol, price, change, pct)
+      WHERE pm.symbol = v.symbol
+      RETURNING pm.symbol
+    `, [symbols, prices, changes, percents]);
+
+    const written = result.rows.map(row => row.symbol);
+    for (const symbol of written) this.streamWrittenAt.set(symbol, now.getTime());
+    if (written.length > 0) {
+      await this.scheduleStreamAlertCheck(now);
+    }
+    return written.length;
+  }
+
+  // Check alerts after streamed writes at most every minStreamAlertCheckMs.
+  // A write inside the window schedules a check at its end rather than being
+  // dropped, so the last price before a quiet spell is still evaluated.
+  async scheduleStreamAlertCheck(now = new Date()) {
+    const waitMs = this.lastStreamAlertCheckAt + this.minStreamAlertCheckMs - now.getTime();
+    if (waitMs <= 0) {
+      this.lastStreamAlertCheckAt = now.getTime();
+      await this.checkAlerts();
+      return;
+    }
+    if (this.streamAlertTimer) return;
+    this.streamAlertTimer = setTimeout(() => {
+      this.streamAlertTimer = null;
+      this.lastStreamAlertCheckAt = Date.now();
+      this.checkAlerts().catch(error => logger.error('Error checking alerts after streamed prices:', error));
+    }, waitMs);
+    this.streamAlertTimer.unref?.();
+  }
+
   isProviderCapacityError(error) {
     return error?.code === 'FINNHUB_SCHEDULER_SKIPPED' || error?.code === 'FINNHUB_SCHEDULER_TIMEOUT';
   }
 
-  async checkAlerts() {
+  // The REST cycle and the stream flush both check alerts. Run one check at
+  // a time (a second request reruns once the first finishes) so an alert is
+  // never triggered twice before its triggered_at is saved.
+  checkAlerts() {
+    if (this.alertCheckPromise) {
+      this.alertCheckQueued = true;
+      return this.alertCheckPromise;
+    }
+    this.alertCheckPromise = (async () => {
+      do {
+        this.alertCheckQueued = false;
+        await this.runAlertCheck();
+      } while (this.alertCheckQueued);
+    })().finally(() => {
+      this.alertCheckPromise = null;
+    });
+    return this.alertCheckPromise;
+  }
+
+  async runAlertCheck() {
     try {
       // Get all active alerts with current prices
       const alertsQuery = `
