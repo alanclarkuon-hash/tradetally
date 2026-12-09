@@ -305,6 +305,45 @@ router.put(
  */
 router.delete('/retirement', investmentsController.deleteRetirementPlan);
 
+/**
+ * @route GET /api/investments/retirement/affordability/transactions
+ * @desc Largest Plaid bank transactions in the affordability window with categories
+ * @access Pro
+ */
+router.get(
+  '/retirement/affordability/transactions',
+  investmentsController.getAffordabilityTransactions
+);
+
+/**
+ * @route PUT /api/investments/retirement/affordability/transactions/:transactionId
+ * @desc Override a transaction's cash-flow category
+ * @access Pro
+ */
+router.put(
+  '/retirement/affordability/transactions/:transactionId',
+  validate(schemas.retirementCashflowCategory),
+  investmentsController.setAffordabilityTransactionCategory
+);
+
+/**
+ * @route PUT /api/investments/retirement/affordability/accounts/:plaidAccountId
+ * @desc Count a linked savings or CD account as retirement savings
+ * @access Pro
+ */
+router.put(
+  '/retirement/affordability/accounts/:plaidAccountId',
+  validate(schemas.retirementAffordabilityAccount),
+  investmentsController.setAffordabilityAccount
+);
+
+/**
+ * @route POST /api/investments/retirement/affordability/refresh
+ * @desc Rebuild the cash-flow summary and rerun classification
+ * @access Pro
+ */
+router.post('/retirement/affordability/refresh', investmentsController.refreshAffordability);
+
 // ========================================
 // SCREENER
 // ========================================
@@ -314,6 +353,15 @@ router.delete('/retirement', investmentsController.deleteRetirementPlan);
  * @desc Get search history
  * @access Pro
  */
+/**
+ * @route GET /api/investments/screener/discover
+ * @desc Starter lists for the screener landing state (lowest P/E among
+ *       strong-pillar stocks, most pillars passed, upcoming earnings)
+ * @query limit - rows per list (default 8, max 25)
+ * @access Pro
+ */
+router.get('/screener/discover', investmentsController.getScreenerDiscover);
+
 router.get('/screener/history', investmentsController.getSearchHistory);
 
 /**

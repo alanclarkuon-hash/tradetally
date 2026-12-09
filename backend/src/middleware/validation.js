@@ -267,6 +267,7 @@ const schemas = {
     originalPnlCurrency: Joi.number().allow(null, ''),
     originalCommissionCurrency: Joi.number().allow(null, ''),
     originalFeesCurrency: Joi.number().allow(null, ''),
+    excursion_unit: Joi.string().valid('dollars', 'points', 'r'),
     mae: Joi.number().allow(null, ''),
     mfe: Joi.number().allow(null, ''),
     postExitMae: Joi.number().allow(null, ''),
@@ -425,6 +426,7 @@ const schemas = {
     originalPnlCurrency: Joi.number().allow(null, ''),
     originalCommissionCurrency: Joi.number().allow(null, ''),
     originalFeesCurrency: Joi.number().allow(null, ''),
+    excursion_unit: Joi.string().valid('dollars', 'points', 'r'),
     mae: Joi.number().allow(null, ''),
     mfe: Joi.number().allow(null, ''),
     postExitMae: Joi.number().allow(null, ''),
@@ -820,13 +822,28 @@ const schemas = {
     modelName: Joi.string().trim().max(200)
   }),
 
-  aiFollowup: Joi.object({
+  aiCreateChat: Joi.object({
     message: Joi.string().trim().max(4000).required(),
+    accounts: Joi.array().items(Joi.string().trim().max(200)).max(20),
+    request_id: Joi.string().trim().max(100).pattern(/^[a-zA-Z0-9_-]+$/),
     apiKey: Joi.string().trim().max(500),
     modelName: Joi.string().trim().max(200)
   }),
 
+  aiFollowup: Joi.object({
+    message: Joi.string().trim().max(4000).required(),
+    accounts: Joi.array().items(Joi.string().trim().max(200)).max(20),
+    apiKey: Joi.string().trim().max(500),
+    modelName: Joi.string().trim().max(200)
+  }),
+
+  aiMemoryNote: Joi.object({
+    note: Joi.string().trim().min(3).max(300).required()
+  }),
+
   brokerSyncIbkrConnection: Joi.object({
+    ibkr_trade_confirmation_query_id: nullableString(100),
+    ibkr_confirmation_interval_minutes: Joi.number().integer().min(15).max(1440).multiple(15),
     flexToken: Joi.string().trim().required(),
     flexQueryId: Joi.string().trim().required(),
     accountLabel: nullableString(255),
@@ -881,7 +898,19 @@ const schemas = {
     sync_start_date: nullableDate
   }),
 
+  brokerSyncCredentialConnection: Joi.object({
+    credentials: Joi.object().pattern(Joi.string().max(64), Joi.string().allow('').max(8192)).max(20).required(),
+    broker_environment: Joi.string().trim().max(32).allow('', null),
+    account_label: nullableString(100),
+    auto_sync_enabled: Joi.boolean().default(false),
+    sync_frequency: Joi.string().valid('manual', 'hourly', 'every_4_hours', 'every_6_hours', 'every_12_hours', 'daily').default('daily'),
+    sync_time: nullableString(10),
+    sync_start_date: nullableDate
+  }),
+
   brokerSyncConnectionUpdate: Joi.object({
+    ibkr_trade_confirmation_query_id: nullableString(100),
+    ibkr_confirmation_interval_minutes: Joi.number().integer().min(15).max(1440).multiple(15),
     accountLabel: nullableString(255),
     autoSyncEnabled: Joi.boolean(),
     syncFrequency: Joi.string().valid('manual', 'hourly', 'every_4_hours', 'every_6_hours', 'every_12_hours', 'daily'),
@@ -891,6 +920,7 @@ const schemas = {
   }).min(1),
 
   brokerSyncManualSync: Joi.object({
+    report_type: Joi.string().valid('activity', 'trade_confirmation', 'all'),
     startDate: nullableDate,
     endDate: nullableDate
   }),
@@ -1004,6 +1034,16 @@ const schemas = {
     custom_return_rate_percent: Joi.number().greater(-100).max(100).required(),
     inflation_rate_percent: Joi.number().min(0).max(20).required(),
     withdrawal_rate_percent: Joi.number().greater(0).max(20).required()
+  }),
+
+  retirementCashflowCategory: Joi.object({
+    category: Joi.string()
+      .valid('income', 'essential', 'discretionary', 'debt_payment', 'savings', 'transfer', 'refund', 'other')
+      .required()
+  }),
+
+  retirementAffordabilityAccount: Joi.object({
+    include_in_retirement_savings: Joi.boolean().required()
   }),
 
   investmentFavoriteToggle: Joi.object({

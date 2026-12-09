@@ -6,6 +6,7 @@ export const useBrokerSyncStore = defineStore('brokerSync', () => {
   // State
   const connections = ref([])
   const syncLogs = ref([])
+  const history_has_more = ref(false)
   const loading = ref(false)
   const syncing = ref({}) // Track syncing state per connection ID
   const error = ref(null)
@@ -14,6 +15,9 @@ export const useBrokerSyncStore = defineStore('brokerSync', () => {
   const access = ref(null)
   // OAuth integrations configured on this server, e.g. { tradovate: { configured: true } }
   const providers = ref({})
+  // Key-based brokers/exchanges the server can connect (descriptor list from
+  // the backend registry: display name, credential fields, environments).
+  const credentialProviders = ref([])
 
   // Getters
   const hasConnections = computed(() => connections.value.length > 0)
@@ -156,13 +160,34 @@ export const useBrokerSyncStore = defineStore('brokerSync', () => {
     }
   }
 
+  async function addCredentialConnection(brokerType, connection) {
+    loading.value = true
+    error.value = null
+
+    try {
+      const response = await api.post(`/broker-sync/connections/credential/${encodeURIComponent(brokerType)}`, connection)
+      await fetchConnections()
+      return response.data.data
+    } catch (err) {
+      console.error(`[BROKER-SYNC] Failed to add ${brokerType} connection:`, err)
+      error.value = err.response?.data?.error || 'Failed to add connection'
+      throw err
+    } finally {
+      loading.value = false
+    }
+  }
+
   async function fetchProviders() {
     try {
       const response = await api.get('/broker-sync/providers')
       providers.value = response.data?.providers || {}
+      credentialProviders.value = Array.isArray(response.data?.credential_providers)
+        ? response.data.credential_providers
+        : []
     } catch (err) {
       console.warn('[BROKER-SYNC] Failed to load broker providers:', err)
       providers.value = {}
+      credentialProviders.value = []
     }
     return providers.value
   }
@@ -241,7 +266,8 @@ export const useBrokerSyncStore = defineStore('brokerSync', () => {
     try {
       const response = await api.post(`/broker-sync/connections/${connectionId}/sync`, {
         startDate: options.startDate,
-        endDate: options.endDate
+        endDate: options.endDate,
+        ...(options.report_type ? { report_type: options.report_type } : {})
       })
 
       return response.data
@@ -274,7 +300,7 @@ export const useBrokerSyncStore = defineStore('brokerSync', () => {
     }
   }
 
-  async function fetchSyncLogs(connectionId = null, limit = 20) {
+  async function fetchSyncLogs(connectionId = null, limit = 20, options = {}) {
     loading.value = true
     error.value = null
 
@@ -282,15 +308,17 @@ export const useBrokerSyncStore = defineStore('brokerSync', () => {
       let response
       if (connectionId) {
         response = await api.get(`/broker-sync/connections/${connectionId}/logs`, {
-          params: { limit }
+          params: { limit, ...(options.group_by ? { group_by: options.group_by, offset: options.offset || 0 } : {}) }
         })
       } else {
         response = await api.get('/broker-sync/logs', {
-          params: { limit }
+          params: { limit, ...(options.group_by ? { group_by: options.group_by, offset: options.offset || 0 } : {}) }
         })
       }
 
-      syncLogs.value = response.data.data || []
+      const rows = response.data.data || []
+      syncLogs.value = options.append ? [...new Map([...syncLogs.value, ...rows].map(row => [row.id, row])).values()] : rows
+      history_has_more.value = response.data.has_more === true
       return syncLogs.value
     } catch (err) {
       console.error('[BROKER-SYNC] Failed to fetch sync logs:', err)
@@ -350,6 +378,7 @@ export const useBrokerSyncStore = defineStore('brokerSync', () => {
   function reset() {
     connections.value = []
     syncLogs.value = []
+    history_has_more.value = false
     loading.value = false
     syncing.value = {}
     error.value = null
@@ -360,6 +389,7 @@ export const useBrokerSyncStore = defineStore('brokerSync', () => {
     // State
     connections,
     syncLogs,
+    history_has_more,
     loading,
     syncing,
     error,
@@ -380,6 +410,8 @@ export const useBrokerSyncStore = defineStore('brokerSync', () => {
     addIBKRConnection,
     addTrading212Connection,
     addEtoroConnection,
+    addCredentialConnection,
+    credentialProviders,
     initSchwabOAuth,
     initBrokerOAuth,
     fetchProviders,

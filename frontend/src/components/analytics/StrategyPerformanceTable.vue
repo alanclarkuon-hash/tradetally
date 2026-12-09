@@ -4,60 +4,60 @@
       <h3 class="text-lg font-medium text-gray-900 dark:text-white mb-4">Strategy/Setup Performance</h3>
       <div class="overflow-x-auto">
         <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
-          <thead>
+          <thead class="table-head">
             <tr>
-              <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+              <th class="text-left table-th px-4 py-2">
                 Strategy
               </th>
-              <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+              <th class="text-right table-th px-4 py-2">
                 Trades
               </th>
-              <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+              <th class="text-right table-th px-4 py-2">
                 Breakeven
               </th>
-              <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+              <th class="text-right table-th px-4 py-2">
                 Win Rate
               </th>
-              <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+              <th class="text-right table-th px-4 py-2">
                 {{ rValueMode ? 'Total R' : 'Total P&L' }}
               </th>
-              <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+              <th class="text-right table-th px-4 py-2">
                 {{ calculationMethod }} {{ rValueMode ? 'R' : 'P&L' }}
               </th>
             </tr>
           </thead>
           <tbody class="divide-y divide-gray-200 dark:divide-gray-700">
             <tr v-for="strategy in stats" :key="strategy.strategy">
-              <td class="px-6 py-4 whitespace-nowrap">
-                <span class="px-2 py-1 bg-primary-100 text-primary-800 dark:bg-primary-900/20 dark:text-primary-400 text-xs rounded-full">
+              <td class="whitespace-nowrap px-4 py-3">
+                <span class="badge-primary">
                   {{ strategy.strategy }}
                 </span>
               </td>
-              <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-white">
+              <td class="whitespace-nowrap text-right text-sm text-gray-900 dark:text-white px-4 py-3">
                 {{ strategy.total_trades }}
               </td>
-              <td class="px-6 py-4 whitespace-nowrap text-sm">
-                <span v-if="(Number(strategy.breakeven_trades) || 0) > 0" class="px-2 py-0.5 bg-gray-200 text-gray-700 dark:bg-gray-700 dark:text-gray-200 text-xs rounded-full">
+              <td class="whitespace-nowrap text-right text-sm px-4 py-3">
+                <span v-if="(Number(strategy.breakeven_trades) || 0) > 0" class="badge-neutral">
                   {{ strategy.breakeven_trades }}
                 </span>
                 <span v-else class="text-gray-400">-</span>
               </td>
-              <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-white">
+              <td class="whitespace-nowrap text-right text-sm text-gray-900 dark:text-white px-4 py-3">
                 <div class="flex flex-col">
-                  <span>{{ winRateInclBE(strategy) }}%<span v-if="(Number(strategy.breakeven_trades) || 0) > 0" class="ml-1 text-[10px] font-normal text-gray-500 dark:text-gray-400">incl. BE</span></span>
-                  <span v-if="(Number(strategy.breakeven_trades) || 0) > 0" class="text-[10px] text-gray-500 dark:text-gray-400">
+                  <span>{{ winRateInclBE(strategy) }}%<span v-if="(Number(strategy.breakeven_trades) || 0) > 0" class="ml-1 text-xs font-normal text-gray-500 dark:text-gray-400">incl. BE</span></span>
+                  <span v-if="(Number(strategy.breakeven_trades) || 0) > 0" class="text-xs text-gray-500 dark:text-gray-400">
                     {{ winRateExclBE(strategy) }}% excl. BE
                   </span>
                 </div>
               </td>
-              <td class="px-6 py-4 whitespace-nowrap text-sm" :class="[
-                (rValueMode ? strategy.total_r_value : strategy.total_pnl) >= 0 ? 'text-green-600' : 'text-red-600'
+              <td class="whitespace-nowrap text-right text-sm px-4 py-3" :class="[
+                pnlClass(rValueMode ? strategy.total_r_value : strategy.total_pnl)
               ]">
                 <span v-if="rValueMode">{{ formatNumber(strategy.total_r_value) }}R</span>
                 <span v-else>{{ formatCurrency(strategy.total_pnl) }}</span>
               </td>
-              <td class="px-6 py-4 whitespace-nowrap text-sm" :class="[
-                (rValueMode ? strategy.avg_r_value : strategy.avg_pnl) >= 0 ? 'text-green-600' : 'text-red-600'
+              <td class="whitespace-nowrap text-right text-sm px-4 py-3" :class="[
+                pnlClass(rValueMode ? strategy.avg_r_value : strategy.avg_pnl)
               ]">
                 <span v-if="rValueMode">{{ formatNumber(strategy.avg_r_value) }}R</span>
                 <span v-else>{{ formatCurrency(strategy.avg_pnl) }}</span>
@@ -73,6 +73,7 @@
 <script setup>
 import CurrencyToggle from '@/components/common/CurrencyToggle.vue'
 import {useCardCurrency} from '@/composables/useCardCurrency'
+import { pnlClass } from '@/utils/metricTone'
 import { formatNumber, winRateInclBE, winRateExclBE } from '@/utils/analyticsFormatters'
 
 defineProps({

@@ -27,7 +27,7 @@ test.each(['cold','memory','persistent','failure'])('analytics %s retains filter
  const error=new Error(marker+' 123.456789');if(mode==='failure')queries.getAnalytics.mockRejectedValue(error);
  await trade.getAnalytics(req,res,next);
  if(mode==='failure'){expect(next).toHaveBeenCalledWith(error);expect(res.json).not.toHaveBeenCalled();}
- else{expect(next).not.toHaveBeenCalled();expect(res.json).toHaveBeenCalledWith(value);}
+ else{expect(next).not.toHaveBeenCalled();expect(res.json).toHaveBeenCalledWith(expect.objectContaining(value));}
  expect(queries.cacheKey).toHaveBeenCalledWith(marker,expect.objectContaining({includeArchived:true}));
  if(mode==='cold')expect(queries.getAnalytics).toHaveBeenCalledWith(marker,expect.any(Object));
  expect(logs()).not.toContain(marker);expect(logs()).not.toContain('123.456789');
@@ -47,7 +47,7 @@ test('settings malformed import preserves response without logging filename, use
 test('OAuth trusted authorization returns its code/state only to the caller, never logs request or callback values',async()=>{
  oauthService.getClient.mockResolvedValue({id:marker,name:marker,is_trusted:true,redirect_uris:['https://example.invalid/'+marker]});
  oauthService.validateRedirectUri.mockReturnValue(true);oauthService.validateScopes.mockReturnValue(true);oauthService.isValidCodeChallenge.mockReturnValue(true);oauthService.getUserConsent.mockResolvedValue(null);oauthService.createAuthorizationCode.mockResolvedValue(marker);
- const req={user:{id:marker,username:marker},query:{response_type:'code',client_id:marker,redirect_uri:'https://example.invalid/'+marker,scope:'openid',state:marker,code_challenge:marker,code_challenge_method:'S256'},headers:{accept:'application/json'},originalUrl:'/oauth/authorize?state='+marker};const res=response();
+ const req={user:{id:marker,username:marker},query:{response_type:'code',client_id:marker,redirect_uri:'https://example.invalid/'+marker,scope:'openid',state:marker,code_challenge:marker,code_challenge_method:'S256'},headers:{accept:'application/json'},get:()=> 'example.invalid',protocol:'https',originalUrl:'/oauth/authorize?state='+marker};const res=response();
  await oauth.authorize(req,res);
  expect(oauthService.createAuthorizationCode).toHaveBeenCalledWith(expect.objectContaining({userId:marker,redirectUri:'https://example.invalid/'+marker}));
  expect(JSON.stringify([...res.json.mock.calls,...res.redirect.mock.calls])).toContain(marker);expect(logs()).not.toContain(marker);

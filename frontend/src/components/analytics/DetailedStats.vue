@@ -7,10 +7,10 @@
     <div class="card xl:col-span-2"><CurrencyToggle v-model="cardCurrency" :currencies="choices" class="float-right m-3" />
       <div class="card-body">
         <div class="flex items-center justify-between mb-4">
-          <h3 class="text-lg font-medium text-gray-900 dark:text-white">Stats</h3>
+          <h3 class="heading-card">Stats</h3>
           <span
             v-if="overview.position_grouping"
-            class="text-xs font-normal text-primary-600 dark:text-primary-400"
+            class="text-xs font-normal text-primary-700 dark:text-primary-400"
           >whole trade</span>
         </div>
 
@@ -31,21 +31,21 @@
 
         <!-- Advanced metrics (Pro) -->
         <div class="relative mt-6 pt-6 border-t border-gray-200 dark:border-gray-700">
-          <p class="text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-3">Advanced Metrics</p>
+          <p class="text-label mb-3">Advanced Metrics</p>
 
           <!-- Pro Tier Overlay for Free Users -->
           <div v-if="isLocked && showProLock" class="absolute inset-0 z-10 flex items-center justify-center bg-white/60 dark:bg-gray-900/60 backdrop-blur-sm rounded-lg">
-            <div class="text-center p-8 bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-md">
-              <svg class="mx-auto h-12 w-12 text-primary-600 dark:text-primary-400 mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <div role="dialog" aria-modal="true" class="modal-panel text-center p-6 max-w-md">
+              <svg class="mx-auto h-12 w-12 text-primary-700 dark:text-primary-400 mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
               </svg>
-              <h3 class="text-xl font-bold text-gray-900 dark:text-white mb-2">Pro Feature</h3>
+              <h3 class="modal-title mb-2">Pro Feature</h3>
               <p class="text-gray-600 dark:text-gray-400 mb-6">
                 Unlock advanced trading metrics including SQN, Kelly Criterion, K-Ratio, MAE/MFE, and more with Pro.
               </p>
               <router-link
                 to="/pricing"
-                class="inline-flex items-center px-6 py-3 border border-transparent text-base font-medium rounded-md text-white bg-primary-600 hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500"
+                class="btn-primary py-3"
               >
                 Upgrade to Pro - {{ monthlyPricePerMonthLabel }}
               </router-link>
@@ -77,7 +77,7 @@
     <!-- Top Symbols -->
     <CurrencyCard preference-key="detailedstats-1" v-slot="{formatCurrency}"><div class="card xl:col-span-1">
       <div class="card-body">
-        <h3 class="text-lg font-medium text-gray-900 dark:text-white mb-4">Top Performing Symbols</h3>
+        <h3 class="heading-card mb-4">Top Performing Symbols</h3>
         <ProUpgradePrompt
           v-if="isLocked && showProLock"
           variant="compact"
@@ -87,19 +87,15 @@
           No data available
         </div>
         <div v-else>
-          <!-- Column Headers — must mirror the body row's flex structure
-               (logo w-8, gap-2, symbol w-16, gap-2, trades count) so the
-               header labels sit directly above their values. -->
-          <div class="flex items-center justify-between pb-2 mb-2 border-b border-gray-200 dark:border-gray-700">
-            <div class="flex items-baseline gap-2">
-              <span class="w-8" aria-hidden="true"></span>
-              <span class="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider w-16">Symbol</span>
-              <span class="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">Trades</span>
-            </div>
-            <div class="flex items-center">
-              <span class="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider w-20 text-right">P&L</span>
-              <span class="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider w-12 text-right">Win %</span>
-            </div>
+          <!-- Header and rows share one grid template so columns stay aligned
+               and long symbols (broker-prefixed FX pairs, CUSIPs) truncate
+               instead of spilling into the trades column. -->
+          <div class="grid grid-cols-[2rem_minmax(0,1fr)_3.5rem_7rem_3rem] items-center gap-x-2 pb-2 mb-2 border-b border-gray-200 dark:border-gray-700">
+            <span aria-hidden="true"></span>
+            <span class="table-th">Symbol</span>
+            <span class="table-th text-right">Trades</span>
+            <span class="table-th text-right">P&L</span>
+            <span class="table-th text-right">Win %</span>
           </div>
 
           <!-- Data Rows -->
@@ -107,38 +103,37 @@
             <div
               v-for="symbol in symbolStats.slice(0, 10)"
               :key="symbol.symbol"
-              class="flex items-center justify-between hover:bg-gray-50 dark:hover:bg-gray-800 rounded p-1 -m-1 cursor-pointer transition-colors"
+              class="grid grid-cols-[2rem_minmax(0,1fr)_3.5rem_7rem_3rem] items-center gap-x-2 hover:bg-gray-50 dark:hover:bg-gray-800 rounded p-1 -m-1 cursor-pointer transition-colors"
               @click="$emit('navigate-symbol', symbol.symbol)"
             >
-              <div class="flex items-center gap-2 min-w-0">
                 <StockLogo
                   :symbol="symbol.symbol"
                   size-class="w-8 h-8"
                 />
-                <span class="font-medium text-gray-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 w-16">{{ symbol.symbol }}</span>
-                <span class="text-xs text-gray-500 dark:text-gray-400">
+                <span
+                  class="truncate font-medium text-gray-900 dark:text-white hover:text-primary-800 dark:hover:text-primary-400"
+                  :title="symbol.symbol"
+                >{{ symbol.symbol }}</span>
+                <span class="text-xs text-gray-500 dark:text-gray-400 text-right tabular-nums">
                   {{ symbol.total_trades }}
                 </span>
-              </div>
-              <div class="flex items-center">
-                <div class="text-sm font-medium w-20 text-right" :class="[
-                  symbol.total_pnl >= 0 ? 'text-green-600' : 'text-red-600'
+                <div class="text-sm font-medium text-right whitespace-nowrap tabular-nums" :class="[
+                  pnlClass(symbol.total_pnl)
                 ]">
                   {{ formatCurrency(symbol.total_pnl) }}
                 </div>
-                <div class="w-12 text-right">
+                <div class="text-right">
                   <div class="text-xs text-gray-500 dark:text-gray-400">
-                    {{ (symbol.winning_trades / symbol.total_trades * 100).toFixed(0) }}%
+                    {{ formatPercent(symbol.winning_trades / symbol.total_trades * 100) }}
                   </div>
                   <div
                     v-if="(Number(symbol.breakeven_trades) || 0) > 0"
-                    class="text-[10px] text-gray-400 dark:text-gray-500 leading-tight"
+                    class="text-xs text-gray-400 dark:text-gray-500 leading-tight"
                     :title="`Excludes ${symbol.breakeven_trades} breakeven trade${Number(symbol.breakeven_trades) === 1 ? '' : 's'}`"
                   >
                     {{ winRateExclBERounded(symbol) }}% BE
                   </div>
                 </div>
-              </div>
             </div>
           </div>
         </div>
@@ -152,11 +147,13 @@
 import CurrencyToggle from '@/components/common/CurrencyToggle.vue'
 import CurrencyCard from '@/components/common/CurrencyCard.vue'
 import {useCardCurrency} from '@/composables/useCardCurrency'
+import { pnlClass } from '@/utils/metricTone'
 import { computed } from 'vue'
 import StockLogo from '@/components/common/StockLogo.vue'
 import ProUpgradePrompt from '@/components/ProUpgradePrompt.vue'
 import { useProAccess } from '@/composables/useProAccess'
 import { winRateExclBERounded } from '@/utils/analyticsFormatters'
+import { formatPercent } from '@/utils/formatters'
 
 const props = defineProps({
   overview: { type: Object, default: () => ({}) },
@@ -177,8 +174,8 @@ const { isProUser, showProLock } = useProAccess()
 const isLocked = computed(() => props.isFreeTier || !isProUser.value)
 const LOCKED_PLACEHOLDER = '--'
 
-const POSITIVE_CLASS = 'text-green-600'
-const NEGATIVE_CLASS = 'text-red-600'
+const POSITIVE_CLASS = 'text-green-700 dark:text-green-400'
+const NEGATIVE_CLASS = 'text-red-600 dark:text-red-400'
 const NEUTRAL_CLASS = 'text-gray-900 dark:text-white'
 
 function signClass(value) {
@@ -214,8 +211,8 @@ const freeStatRows = computed(() => {
   const o = props.overview || {}
   const m = props.calculationMethod
   const total = Number(o.total_trades) || 0
-  const winPct = total > 0 ? ((Number(o.winning_trades) / total) * 100).toFixed(1) : '0.0'
-  const lossPct = total > 0 ? ((Number(o.losing_trades) / total) * 100).toFixed(1) : '0.0'
+  const winPct = formatPercent(total > 0 ? (Number(o.winning_trades) / total) * 100 : 0)
+  const lossPct = formatPercent(total > 0 ? (Number(o.losing_trades) / total) * 100 : 0)
   return [
     { label: 'Total Gain/Loss', display: formatCurrency(o.total_pnl ?? 0), class: signClass(o.total_pnl) },
     { label: 'Largest Gain', display: formatCurrency(o.best_trade ?? 0), class: POSITIVE_CLASS },
@@ -230,8 +227,8 @@ const freeStatRows = computed(() => {
     { label: `${m} Losing Trade`, display: formatCurrency(o.avg_loss ?? 0), class: NEGATIVE_CLASS },
 
     { label: 'Total Number of Trades', display: formatCount(o.total_trades ?? 0) },
-    { label: 'Number of Winning Trades', display: `${formatCount(o.winning_trades ?? 0)} (${winPct}%)`, class: POSITIVE_CLASS },
-    { label: 'Number of Losing Trades', display: `${formatCount(o.losing_trades ?? 0)} (${lossPct}%)`, class: NEGATIVE_CLASS },
+    { label: 'Number of Winning Trades', display: `${formatCount(o.winning_trades ?? 0)} (${winPct})`, class: POSITIVE_CLASS },
+    { label: 'Number of Losing Trades', display: `${formatCount(o.losing_trades ?? 0)} (${lossPct})`, class: NEGATIVE_CLASS },
 
     { label: 'Average Hold Time (scratch trades)', display: formatHoldDuration(o.avg_hold_scratch_minutes) },
     { label: 'Average Hold Time (winning trades)', display: formatHoldDuration(o.avg_hold_win_minutes) },

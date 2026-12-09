@@ -16,7 +16,7 @@ beforeEach(()=>{localStorage.clear();setActivePinia(createPinia());useAuthStore(
 const analytics={display_currency:'GBP',summary:{totalNetPnL:80,totalRValue:2,totalTrades:2,totalCosts:8},dailyPnL:[{trade_date:'2026-01-02',daily_pnl:30,r_value:.75},{trade_date:'2026-01-03',daily_pnl:50,r_value:1.25}]}
 describe('Net P/L currency and R control',()=>{
  it('cycles GBP, USD, EUR, R and back with R restricted to this card',async()=>{
-  const w=mount(HeroMetricsRibbon,{props:{analytics},global:{stubs:{MiniBarChart:true}}});const other=mount(CurrencyCard);await flushPromises();const button=w.find('button');expect(w.findAll('button')).toHaveLength(1);expect(w.text()).toContain('+£80.00');
+  const w=mount(HeroMetricsRibbon,{props:{analytics},global:{stubs:{MiniBarChart:true}}});const other=mount(CurrencyCard);await flushPromises();const button=w.find('button');expect(w.findAll('button').filter(b=>b.classes().includes('currency-toggle'))).toHaveLength(1);expect(w.text()).toContain('+£80.00');
   await button.trigger('click');expect(button.text()).toBe('$');expect(w.text()).toContain('+$100.00');expect(w.findComponent({name:'MiniBarChart'}).props('values')).toEqual([37.5,62.5]);
   await button.trigger('click');expect(button.text()).toBe('€');expect(w.text()).toContain('+€90.00');await button.trigger('click');expect(button.text()).toBe('R');expect(w.text()).toContain('+2.00R');expect(w.findComponent({name:'MiniBarChart'}).props('values')).toEqual([.75,1.25]);expect(other.find('button').attributes('aria-label')).not.toContain('R');await button.trigger('click');expect(button.text()).toBe('£');w.unmount();other.unmount();
  });

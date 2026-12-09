@@ -15,6 +15,7 @@ const etoroService = require('../services/brokerSync/etoroService');
 const okxService = require('../services/brokerSync/okxService');
 const krakenService = require('../services/brokerSync/krakenService');
 const oanda_service = require('../services/brokerSync/oandaService');
+const credentialBrokers = require('../services/brokerSync/credentialBrokers');
 const brokerSyncService = require('../services/brokerSync');
 const TierService = require('../services/tierService');
 const AnalyticsCache = require('../services/analyticsCache');
@@ -119,6 +120,19 @@ async function redirectBrokerSync(res, provider, stateToken, params = {}, contex
   return res.redirect(buildBrokerSyncRedirect(params, resolvedContext));
 }
 
+function parse_history_options(query) {
+  const limit = Number(query.limit ?? 20);
+  const offset = Number(query.offset ?? 0);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100 || !Number.isInteger(offset) || offset < 0 || offset > 1000000) {
+    return { error: 'History limit must be 1–100 and offset must be a non-negative integer up to 1000000' };
+  }
+  if (query.group_date) {
+    if (typeof query.group_date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(query.group_date) || Number.isNaN(Date.parse(`${query.group_date}T00:00:00Z`)) ||
+        new Date(`${query.group_date}T00:00:00Z`).toISOString().slice(0, 10) !== query.group_date) return { error: 'Invalid history date' };
+  }
+  return { limit, offset };
+}
+
 const brokerSyncController = {
   /**
    * Get all broker connections for the current user
@@ -209,9 +223,17 @@ const brokerSyncController = {
         });
       }
 
+      const confirmation_id = req.body.ibkr_trade_confirmation_query_id;
+      if (confirmation_id) {
+        const confirmation_validation = await ibkrService.validateCredentials(flexToken, confirmation_id, 'trade_confirmation');
+        if (!confirmation_validation.valid) return res.status(400).json({ success: false, error: confirmation_validation.message });
+        validation.warnings = [...(validation.warnings || []), ...(confirmation_validation.warnings || [])];
+      }
       // Create or update connection (duplicate query IDs handled by DB unique constraint)
       const connection = await BrokerConnection.create(userId, {
         brokerType: 'ibkr',
+        ...(req.body.ibkr_confirmation_interval_minutes !== undefined ? { ibkr_confirmation_interval_minutes: req.body.ibkr_confirmation_interval_minutes } : {}),
+        ...(Object.prototype.hasOwnProperty.call(req.body, 'ibkr_trade_confirmation_query_id') ? { ibkr_trade_confirmation_query_id: confirmation_id || null } : {}),
         ibkrFlexToken: flexToken,
         ibkrFlexQueryId: flexQueryId,
         accountLabel: accountLabel || null,
@@ -221,8 +243,14 @@ const brokerSyncController = {
         syncStartDate
       });
 
-      // Update status to active after validation
-      await BrokerConnection.updateStatus(connection.id, 'active', validation.message);
+      // Update status to active after validation. Re-entering credentials on an
+      // expired connection is the IBKR "reconnect" path, so clear the old
+      // failure so the card and banner stop showing the stale token error.
+      await BrokerConnection.updateStatus(connection.id, 'active', validation.message, true);
+      if (confirmation_id) {
+        await BrokerConnection.updateBrokerMetadata(connection.id, { ibkr_confirmation: {} });
+        await BrokerConnection.update(connection.id, { ibkr_next_confirmation_sync_at: new Date() });
+      }
 
       // Calculate next sync time if auto-sync enabled
       if (autoSyncEnabled && syncFrequency !== 'manual') {
@@ -339,6 +367,82 @@ const brokerSyncController = {
       return res.status(201).json({ success: true, data: await BrokerConnection.findById(connection.id, false) });
     } catch (error) {
       if (error.status) return res.status(error.status).json({ success: false, error: error.message });
+      next(error);
+    }
+  },
+
+  /**
+   * Add a key-based broker/exchange connection (see services/brokerSync/
+   * credentialBrokers.js). The provider validates the credentials against
+   * its API before anything is stored.
+   */
+  async addCredentialConnection(req, res, next) {
+    try {
+      const userId = req.user.id;
+      const { brokerType } = req.params;
+      const provider = credentialBrokers.getProvider(brokerType);
+      if (!provider || !credentialBrokers.usesGenericForm(provider)) {
+        return res.status(404).json({ success: false, error: 'Broker integration not found' });
+      }
+
+      const access = await TierService.canCreateBrokerConnection(userId, req.headers?.host);
+      if (!access.allowed) {
+        return sendProRequired(res, access);
+      }
+
+      const descriptor = provider.descriptor;
+      const body = req.body || {};
+      const { credentials, missing } = credentialBrokers.sanitizeCredentials(descriptor, body.credentials || {});
+      if (missing.length > 0) {
+        return res.status(400).json({ success: false, error: `Missing or invalid: ${missing.join(', ')}` });
+      }
+
+      const environments = Array.isArray(descriptor.environments) ? descriptor.environments.map(env => env.value) : [];
+      const brokerEnvironment = environments.length > 0
+        ? (environments.includes(body.broker_environment) ? body.broker_environment : environments[0])
+        : 'live';
+
+      // Body shape is enforced by schemas.brokerSyncCredentialConnection.
+      const syncFrequency = body.sync_frequency || 'daily';
+      const syncTime = body.sync_time || '06:00:00';
+      const syncStartDate = body.sync_start_date || null;
+      const autoSyncEnabled = body.auto_sync_enabled === true;
+      const accountLabelInput = typeof body.account_label === 'string' ? body.account_label.trim() : '';
+
+      const validation = await provider.validateCredentials(credentials, brokerEnvironment);
+      if (!validation || !validation.valid) {
+        return res.status(400).json({ success: false, error: validation?.message || `${descriptor.displayName} rejected these credentials` });
+      }
+
+      const connection = await BrokerConnection.create(userId, {
+        brokerType,
+        apiCredentials: validation.credentials || credentials,
+        externalAccountId: validation.accountId || null,
+        brokerEnvironment,
+        brokerMetadata: validation.metadata || {},
+        accountLabel: accountLabelInput || validation.accountLabel || null,
+        autoSyncEnabled,
+        syncFrequency,
+        syncTime,
+        syncStartDate
+      });
+
+      await BrokerConnection.updateStatus(connection.id, 'active', 'Connection validated successfully');
+      if (autoSyncEnabled && syncFrequency !== 'manual') {
+        const userTimezone = await getUserTimezone(userId);
+        const nextSync = BrokerConnection.calculateNextSync(syncFrequency, syncTime, userTimezone);
+        if (nextSync) await BrokerConnection.update(connection.id, { nextScheduledSync: nextSync });
+      }
+
+      console.log(`[BROKER-SYNC] ${descriptor.displayName} ${brokerEnvironment} connection created for user ${userId}`);
+      return res.status(201).json({
+        success: true,
+        data: await BrokerConnection.findById(connection.id, false),
+        message: `${descriptor.displayName} connection added successfully`
+      });
+    } catch (error) {
+      if (error.status) return res.status(error.status).json({ success: false, error: error.message });
+      logger.logError('Error adding credential broker connection:', error);
       next(error);
     }
   },
@@ -613,7 +717,7 @@ const brokerSyncController = {
       const providers = Object.fromEntries(
         Object.entries(OAUTH_BROKER_SERVICES).map(([broker, service]) => [broker, { configured: service.isConfigured() }])
       );
-      res.json({ success: true, providers });
+      res.json({ success: true, providers, credential_providers: credentialBrokers.listEnabledDescriptors() });
     } catch (error) {
       next(error);
     }
@@ -829,6 +933,19 @@ const brokerSyncController = {
         });
       }
 
+      if (Object.prototype.hasOwnProperty.call(req.body, 'ibkr_confirmation_interval_minutes') && connection.brokerType !== 'ibkr') {
+        return res.status(400).json({ success: false, error: 'Confirmation intervals are available for IBKR connections only' });
+      }
+      if (Object.prototype.hasOwnProperty.call(req.body, 'ibkr_trade_confirmation_query_id')) {
+        if (connection.brokerType !== 'ibkr') return res.status(400).json({ success: false, error: 'Confirmation queries are available for IBKR connections only' });
+        const confirmation_id = req.body.ibkr_trade_confirmation_query_id || null;
+        if (confirmation_id) {
+          const credentials = await BrokerConnection.findById(id, true);
+          const validation = await ibkrService.validateCredentials(credentials.ibkrFlexToken, confirmation_id, 'trade_confirmation');
+          if (!validation.valid) return res.status(400).json({ success: false, error: validation.message });
+        }
+      }
+
       // Update settings. syncStartDate and accountLabel may be explicitly null
       // (meaning "all time" / "clear label"), so only forward them when present.
       if (['etoro','okx','kraken'].includes(connection.brokerType) && connection.brokerMetadata?.import_pending_review && autoSyncEnabled) {
@@ -836,6 +953,11 @@ const brokerSyncController = {
           error: 'Auto-sync will be available after the first import has been checked.' });
       }
       const updates = {};
+      if (req.body.ibkr_confirmation_interval_minutes !== undefined) updates.ibkr_confirmation_interval_minutes = req.body.ibkr_confirmation_interval_minutes;
+      if (Object.prototype.hasOwnProperty.call(req.body, 'ibkr_trade_confirmation_query_id')) {
+        updates.ibkr_trade_confirmation_query_id = req.body.ibkr_trade_confirmation_query_id || null;
+        updates.ibkr_next_confirmation_sync_at = req.body.ibkr_trade_confirmation_query_id ? new Date() : null;
+      }
       if (Object.prototype.hasOwnProperty.call(req.body, 'autoSyncEnabled')) {
         updates.autoSyncEnabled = autoSyncEnabled;
       }
@@ -853,6 +975,7 @@ const brokerSyncController = {
       }
       if (Object.keys(updates).length > 0) {
         await BrokerConnection.update(id, updates);
+        if (Object.prototype.hasOwnProperty.call(updates, 'ibkr_trade_confirmation_query_id')) await BrokerConnection.updateBrokerMetadata(id, { ibkr_confirmation: {} });
       }
 
       if (Object.prototype.hasOwnProperty.call(req.body, 'excluded_account_identifiers')) {
@@ -924,7 +1047,7 @@ const brokerSyncController = {
     try {
       const userId = req.user.id;
       const { id } = req.params;
-      const { startDate, endDate } = req.body;
+      const { startDate, endDate, report_type } = req.body;
 
       // Verify ownership and get connection with credentials
       const connection = await BrokerConnection.findById(id, true);
@@ -951,7 +1074,9 @@ const brokerSyncController = {
         });
       }
 
-      console.log(`[BROKER-SYNC] Starting manual sync for connection [detail omitted]`);
+      if (report_type && connection.brokerType !== 'ibkr') return res.status(400).json({ success: false, error: 'Report selection is available for IBKR only' });
+      if (report_type === 'trade_confirmation' && !connection.ibkr_trade_confirmation_query_id) return res.status(400).json({ success: false, error: 'Add a Trade Confirmation Query ID first' });
+      console.log('[TradeTally] Operation status');
 
       // Use the broker sync service orchestrator which handles both IBKR and Schwab
       // Start sync in background
@@ -960,7 +1085,8 @@ const brokerSyncController = {
           const result = await brokerSyncService.syncConnection(id, {
             syncType: 'manual',
             startDate,
-            endDate
+            endDate,
+            report_type
           });
 
           console.log(`[BROKER-SYNC] Sync completed for connection [detail omitted]: [detail omitted] imported`);
@@ -998,6 +1124,15 @@ const brokerSyncController = {
         });
       }
 
+      if (req.query.group_date || req.query.group_by === 'day') {
+        const options = parse_history_options(req.query);
+        if (options.error) return res.status(400).json({ success: false, error: options.error });
+        const timezone = await getUserTimezone(userId);
+        const history = req.query.group_date
+          ? await require('../services/brokerSync/syncHistory').getDay(userId, { ...options, timezone, connection_id: id, local_date: req.query.group_date })
+          : await require('../services/brokerSync/syncHistory').getHistory(userId, { ...options, timezone, connection_id: id });
+        return res.json({ success: true, ...history });
+      }
       const logs = await BrokerConnection.getSyncLogs(id, parseInt(limit));
 
       res.json({
@@ -1018,6 +1153,13 @@ const brokerSyncController = {
       const userId = req.user.id;
       const { limit = 50 } = req.query;
 
+      if (req.query.group_by === 'day') {
+        const options = parse_history_options(req.query);
+        if (options.error) return res.status(400).json({ success: false, error: options.error });
+        const timezone = await getUserTimezone(userId);
+        const history = await require('../services/brokerSync/syncHistory').getHistory(userId, { ...options, timezone });
+        return res.json({ success: true, ...history });
+      }
       const logs = await BrokerConnection.getSyncLogsByUser(userId, parseInt(limit));
 
       res.json({
@@ -1083,6 +1225,18 @@ const brokerSyncController = {
           connection.trading212ApiSecret,
           connection.brokerEnvironment || 'live'
         );
+      } else if (credentialBrokers.isCredentialBroker(connection.brokerType)) {
+        const provider = credentialBrokers.getProvider(connection.brokerType);
+        if (!provider) {
+          testResult = { valid: false, message: 'This broker integration is not available on this server' };
+        } else if (!connection.apiCredentials) {
+          testResult = { valid: false, message: 'Stored credentials could not be read. Please reconnect.' };
+        } else {
+          testResult = await provider.validateCredentials(connection.apiCredentials, connection.brokerEnvironment || 'live');
+          if (testResult?.valid && testResult.credentials) {
+            await BrokerConnection.updateApiCredentials(connection.id, testResult.credentials);
+          }
+        }
       } else if (OAUTH_BROKER_SERVICES[connection.brokerType]) {
         const service = OAUTH_BROKER_SERVICES[connection.brokerType];
         const { accessToken, needsReauth } = await service.ensureValidToken(connection);
@@ -1093,6 +1247,15 @@ const brokerSyncController = {
         }
       }
 
+      if (testResult.valid && connection.brokerType === 'ibkr' && connection.ibkr_trade_confirmation_query_id) {
+        const confirmation = await ibkrService.validateCredentials(connection.ibkrFlexToken, connection.ibkr_trade_confirmation_query_id, 'trade_confirmation');
+        if (!confirmation.valid) {
+          await BrokerConnection.updateConfirmationSync(id, { error: Object.assign(new Error(confirmation.message), { errorCode: confirmation.errorCode, transient: confirmation.transient }) });
+          return res.json({ success: false, message: `Activity query is valid. Trade Confirmation query: ${confirmation.message}`, warnings: confirmation.warnings || [] });
+        }
+        testResult.warnings = [...(testResult.warnings || []), ...(confirmation.warnings || [])];
+        await BrokerConnection.updateBrokerMetadata(id, { ibkr_confirmation: {} });
+      }
       if (testResult.valid) {
         await BrokerConnection.updateStatus(id, 'active', 'Connection test successful', true);
       } else {

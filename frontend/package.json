@@ -1,6 +1,6 @@
 {
   "name": "tradetally-frontend",
-  "version": "2.14.0",
+  "version": "2.17.1",
   "packageManager": "pnpm@10.34.5",
   "private": true,
   "type": "module",
@@ -22,7 +22,7 @@
     "axios": "^1.20.0",
     "chart.js": "^4.5.1",
     "date-fns": "^4.4.0",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.0",
     "klinecharts": "10.0.0",
     "lightweight-charts": "^5.2.0",
     "marked": "^18.0.6",
@@ -31,7 +31,9 @@
     "vue": "^3.5.42",
     "vue-chartjs": "^5.3.4",
     "vue-router": "^5.1.0",
-    "vuedraggable": "^4.1.0"
+    "vuedraggable": "^4.1.0",
+    "@fontsource/ibm-plex-mono": "^5.3.0",
+    "@fontsource/ibm-plex-sans": "^5.3.0"
   },
   "devDependencies": {
     "@tailwindcss/container-queries": "^0.1.1",
@@ -42,10 +44,11 @@
     "postcss": "^8.5.23",
     "tailwindcss": "^3.4.19",
     "vite": "^8.3.3",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.12",
+    "@ui-sdk/core": "0.1.0-beta.10"
   },
   "overrides": {
     "minimatch": "^10.2.1",
-    "cross-spawn": "^7.0.6"
+    "cross-spawn": "^7.1.1"
   }
 }

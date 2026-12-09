@@ -4,7 +4,7 @@
     <button
       ref="buttonRef"
       @click="toggleMenu"
-      class="inline-flex items-center justify-center p-1.5 text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 rounded transition-colors"
+      class="btn-icon"
       title="Customize columns"
     >
       <AdjustmentsHorizontalIcon class="h-4 w-4" />
@@ -20,19 +20,19 @@
         leave-from-class="transform opacity-100 scale-100"
         leave-to-class="transform opacity-0 scale-95"
       >
-        <div
+        <div role="dialog" aria-modal="true"
           v-if="showMenu"
           ref="menuRef"
           :style="dropdownStyle"
-          class="fixed w-full max-w-sm sm:w-96 rounded-md shadow-lg bg-white dark:bg-gray-800 ring-1 ring-black ring-opacity-5 z-[9999] flex flex-col overflow-hidden"
+          class="modal-panel fixed sm:w-96 z-[60] flex flex-col w-full p-6 max-w-sm"
         >
           <!-- Header (Fixed) -->
           <div class="p-4 flex-shrink-0 border-b border-gray-200 dark:border-gray-700">
             <div class="flex items-center justify-between">
-              <h3 class="text-sm font-medium text-gray-900 dark:text-white">Customize Columns</h3>
+              <h3 class="heading-sub">Customize Columns</h3>
               <button
                 @click="resetToDefault"
-                class="text-xs text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300"
+                class="btn-link"
               >
                 Reset to default
               </button>
@@ -46,13 +46,15 @@
               v-for="(column, index) in localColumns"
               :key="column.key"
               :draggable="true"
-              @dragstart="handleDragStart(index)"
-              @dragover.prevent
-              @drop="handleDrop(index)"
+              :data-column-key="column.key"
+              @dragstart="handleDragStart(index, $event)"
+              @dragover.prevent="handleDragOver(index, $event)"
+              @drop.prevent="handleDrop(index)"
               @dragend="handleDragEnd"
               :class="[
                 'flex items-center justify-between p-2 rounded cursor-move transition-colors',
                 draggedIndex === index ? 'opacity-50' : '',
+                dragOverIndex === index && draggedIndex !== index ? 'ring-2 ring-primary-500' : '',
                 'hover:bg-gray-50 dark:hover:bg-gray-700'
               ]"
             >
@@ -66,7 +68,7 @@
                   v-model="column.visible"
                   @change="updateColumns"
                   :disabled="isRequiredColumn(column.key)"
-                  class="h-4 w-4 text-primary-600 focus:ring-primary-500 border-gray-300 rounded disabled:opacity-50"
+                  class="checkbox"
                 />
                 
                 <!-- Column Name -->
@@ -84,36 +86,36 @@
             <div class="flex items-center justify-between text-xs mb-4">
               <button
                 @click="selectAll"
-                class="text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300"
+                class="btn-link"
               >
                 Select all
               </button>
               <button
                 @click="deselectAll"
-                class="text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300"
+                class="btn-link"
               >
                 Deselect all
               </button>
               <button
                 @click="resetWidths"
                 title="Clear the widths you dragged on the column edges"
-                class="text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300"
+                class="btn-link"
               >
                 Reset widths
               </button>
             </div>
 
             <!-- Apply/Cancel Buttons -->
-            <div class="flex justify-end space-x-2">
+            <div class="modal-footer">
               <button
                 @click="cancel"
-                class="px-3 py-2 text-sm text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-md hover:bg-gray-50 dark:hover:bg-gray-700"
+                class="btn-secondary"
               >
                 Cancel
               </button>
               <button
                 @click="apply"
-                class="px-3 py-2 text-sm text-white bg-primary-600 border border-transparent rounded-md hover:bg-primary-700"
+                class="btn-primary"
               >
                 Apply
               </button>
@@ -130,6 +132,7 @@ import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { AdjustmentsHorizontalIcon } from '@heroicons/vue/24/outline'
 import { Bars3Icon } from '@heroicons/vue/24/solid'
 import { useUiPreferencesStore } from '@/stores/uiPreferences'
+import { moveItem, serializeColumns } from '@/utils/columnOrder'
 
 const uiPreferencesStore = useUiPreferencesStore()
 
@@ -158,13 +161,13 @@ const defaultColumns = [
   { key: 'entry', label: 'Entry', visible: true },
   { key: 'exit', label: 'Exit', visible: true },
   { key: 'pnl', label: 'Net P&L', visible: true },
-  { key: 'grossPnl', label: 'Gross P&L', visible: true },
-  { key: 'unrealizedPnl', label: 'Unrealized', visible: true },
+  { key: 'grossPnl', label: 'Gross P&L', visible: false },
+  { key: 'unrealizedPnl', label: 'Unrealized', visible: false },
   { key: 'confidence', label: 'Confidence', visible: true },
   { key: 'quality', label: 'Quality', visible: true },
-  { key: 'sector', label: 'Sector', visible: true },
+  { key: 'sector', label: 'Sector', visible: false },
   { key: 'status', label: 'Status', visible: true },
-  { key: 'comments', label: 'Comments', visible: true },
+  { key: 'comments', label: 'Comments', visible: false },
   { key: 'quantity', label: 'Quantity', visible: false },
   { key: 'commission', label: 'Commission', visible: false },
   { key: 'fees', label: 'Fees', visible: false },
@@ -190,12 +193,14 @@ const defaultColumns = [
   { key: 'heartRate', label: 'Heart Rate', visible: false },
   { key: 'sleepHours', label: 'Sleep Hours', visible: false },
   { key: 'sleepScore', label: 'Sleep Score', visible: false },
-  { key: 'tradingviewLink', label: 'TradingView', visible: false }
+  { key: 'tradingviewLink', label: 'Chart Links', visible: false },
+  { key: 'images', label: 'Images', visible: false }
 ]
 
 const showMenu = ref(false)
 const localColumns = ref([])
 const draggedIndex = ref(null)
+const dragOverIndex = ref(null)
 
 // Required columns that can't be hidden
 const requiredColumns = ['checkbox', 'symbol']
@@ -331,12 +336,7 @@ const loadSavedColumns = () => {
 
 // Save column preferences to localStorage
 const saveColumns = () => {
-  const columnsToSave = localColumns.value.map(col => ({
-    key: col.key,
-    label: col.label,
-    visible: col.visible,
-    required: col.required
-  }))
+  const columnsToSave = serializeColumns(localColumns.value)
   localStorage.setItem('tradeListColumns', JSON.stringify(columnsToSave))
   uiPreferencesStore.notifyChanged('tradeListColumns', columnsToSave)
   console.log('[COLUMNS] Saved column preferences:', columnsToSave.length, 'columns')
@@ -401,29 +401,33 @@ const toggleMenu = async () => {
   }
 }
 
-const handleDragStart = (index) => {
+const handleDragStart = (index, event) => {
   draggedIndex.value = index
+  // Firefox only starts an HTML5 drag when data is set on the transfer.
+  if (event?.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', localColumns.value[index]?.key || '')
+  }
+}
+
+const handleDragOver = (index, event) => {
+  dragOverIndex.value = index
+  if (event?.dataTransfer) event.dataTransfer.dropEffect = 'move'
 }
 
 const handleDrop = (dropIndex) => {
-  if (draggedIndex.value === null || draggedIndex.value === dropIndex) return
+  const fromIndex = draggedIndex.value
+  dragOverIndex.value = null
+  if (fromIndex === null || fromIndex === dropIndex) return
 
-  const draggedItem = { ...localColumns.value[draggedIndex.value] }
-  const newColumns = [...localColumns.value]
-
-  // Remove dragged item
-  newColumns.splice(draggedIndex.value, 1)
-
-  // Insert at new position (adjust index if dragging from earlier position)
-  const insertIndex = draggedIndex.value < dropIndex ? dropIndex - 1 : dropIndex
-  newColumns.splice(insertIndex, 0, draggedItem)
-
-  localColumns.value = newColumns
-  console.log('[COLUMNS] Reordered columns:', draggedItem.label, 'moved to position', insertIndex)
+  const label = localColumns.value[fromIndex]?.label
+  localColumns.value = moveItem(localColumns.value, fromIndex, dropIndex)
+  console.log('[COLUMNS] Reordered columns:', label, 'moved to position', dropIndex)
 }
 
 const handleDragEnd = () => {
   draggedIndex.value = null
+  dragOverIndex.value = null
 }
 
 const selectAll = () => {

@@ -17,14 +17,14 @@
                    deterministic data. -->
               <span
                 v-if="current?.ai_enhanced"
-                class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase tracking-wider bg-primary-50 text-primary-700 dark:bg-primary-900/40 dark:text-primary-300"
+                class="badge bg-primary-50 text-primary-700 dark:bg-primary-900/40 dark:text-primary-300"
                 title="Refined with your configured AI provider"
               >
                 <MdiIcon :icon="mdiAutoFix" :size="10" />
                 AI
               </span>
             </div>
-            <div class="text-[10px] text-gray-400 dark:text-gray-500 uppercase tracking-wider">
+            <div class="text-label">
               {{ sourceLabel }}
             </div>
           </div>
@@ -35,18 +35,18 @@
           <template v-if="!loading && !errorState && insights.length > 1">
             <button
               type="button"
-              class="p-1 rounded hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 transition-colors"
+              class="btn-icon p-1"
               title="Previous insight"
               @click="prev"
             >
               <MdiIcon :icon="mdiChevronLeft" :size="18" />
             </button>
-            <span class="text-[10px] text-mono-num text-gray-500 dark:text-gray-400 tabular-nums">
+            <span class="text-xs text-mono-num text-gray-500 dark:text-gray-400 tabular-nums">
               {{ index + 1 }} / {{ insights.length }}
             </span>
             <button
               type="button"
-              class="p-1 rounded hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 transition-colors"
+              class="btn-icon p-1"
               title="Next insight"
               @click="next"
             >
@@ -74,13 +74,13 @@
 
       <!-- Error / unavailable state -->
       <div v-else-if="errorState" class="mt-3">
-        <h4 class="text-base font-semibold text-gray-900 dark:text-white">{{ errorHeadline }}</h4>
+        <h4 class="heading-card">{{ errorHeadline }}</h4>
         <p class="mt-1 text-sm text-gray-600 dark:text-gray-400">{{ errorBody }}</p>
       </div>
 
       <!-- Loaded state — current insight -->
       <div v-else-if="current" class="mt-3">
-        <h4 class="text-base sm:text-lg font-semibold text-gray-900 dark:text-white leading-snug">
+        <h4 class="heading-card leading-snug">
           {{ maskMoneyText(current.headline) }}
         </h4>
         <p class="mt-1.5 text-sm text-gray-600 dark:text-gray-300 leading-relaxed">
@@ -92,7 +92,7 @@
             :href="current.action_url"
             target="_blank"
             rel="noopener noreferrer"
-            class="inline-flex items-center gap-1 text-sm font-medium text-primary-600 dark:text-primary-400 hover:text-primary-700 dark:hover:text-primary-300 transition-colors"
+            class="inline-flex items-center gap-1 text-sm font-medium text-primary-700 dark:text-primary-400 hover:text-primary-800 dark:hover:text-primary-300 transition-colors"
           >
             {{ current.action_label }}
             <MdiIcon :icon="mdiOpenInNew" :size="14" />
@@ -100,7 +100,7 @@
           <router-link
             v-else-if="current.action_url && current.action_label"
             :to="current.action_url"
-            class="inline-flex items-center gap-1 text-sm font-medium text-primary-600 dark:text-primary-400 hover:text-primary-700 dark:hover:text-primary-300 transition-colors"
+            class="inline-flex items-center gap-1 text-sm font-medium text-primary-700 dark:text-primary-400 hover:text-primary-800 dark:hover:text-primary-300 transition-colors"
           >
             {{ current.action_label }}
             <MdiIcon :icon="mdiArrowRight" :size="14" />
@@ -114,9 +114,7 @@
             :key="`dot-${i}`"
             type="button"
             class="h-1.5 rounded-full transition-all"
-            :class="i === index
-              ? 'w-6 bg-primary-500'
-              : 'w-1.5 bg-gray-300 dark:bg-gray-600 hover:bg-gray-400 dark:hover:bg-gray-500'"
+            :class="i === index ? 'w-6 bg-primary-500' : 'w-1.5 bg-gray-300 dark:bg-gray-600 hover:bg-gray-400 dark:hover:bg-gray-500'"
             :title="`Insight ${i + 1}`"
             @click="index = i"
           />
@@ -125,7 +123,7 @@
 
       <!-- Empty state -->
       <div v-else class="mt-3">
-        <h4 class="text-base font-semibold text-gray-900 dark:text-white">No insight yet</h4>
+        <h4 class="heading-card">No insight yet</h4>
         <p class="mt-1 text-sm text-gray-600 dark:text-gray-400">
           Trade a bit more and we'll surface a useful observation here.
         </p>
@@ -151,7 +149,11 @@ import {
   mdiChevronLeft,
   mdiChevronRight,
   mdiInformationOutline,
-  mdiAutoFix
+  mdiAutoFix,
+  mdiAccountAlertOutline,
+  mdiClipboardCheckOutline,
+  mdiFire,
+  mdiClockAlertOutline
 } from '@mdi/js'
 
 const props = defineProps({
@@ -201,26 +203,36 @@ const iconPath = computed(() => {
     return mdiNewspaperVariantOutline
   }
   switch (c.type) {
-    case 'earnings': return mdiCalendarClockOutline
-    case 'system':   return mdiInformationOutline
-    default:         return mdiLightbulbOnOutline
+    case 'earnings':   return mdiCalendarClockOutline
+    case 'system':     return mdiInformationOutline
+    case 'behavior':   return mdiAccountAlertOutline
+    case 'discipline': return mdiClipboardCheckOutline
+    case 'streak':     return mdiFire
+    case 'position':   return mdiClockAlertOutline
+    default:           return mdiLightbulbOnOutline
   }
 })
 const iconTintClass = computed(() => {
   const c = current.value
-  if (!c) return 'bg-primary-50 dark:bg-primary-900/30 text-primary-600 dark:text-primary-400'
+  if (!c) return 'bg-primary-50 dark:bg-primary-900/30 text-primary-700 dark:text-primary-400'
   if (c.type === 'news') {
-    if (c.tone === 'positive') return 'bg-green-50 dark:bg-green-900/30 text-green-600 dark:text-green-400'
+    if (c.tone === 'positive') return 'bg-green-50 dark:bg-green-900/30 text-green-700 dark:text-green-400'
     if (c.tone === 'negative') return 'bg-red-50 dark:bg-red-900/30 text-red-600 dark:text-red-400'
-    return 'bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400'
+    return 'bg-primary-50 dark:bg-primary-900/30 text-primary-700 dark:text-primary-400'
   }
   switch (c.type) {
     case 'earnings':
-      return 'bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400'
+      return 'bg-yellow-50 dark:bg-yellow-900/30 text-yellow-600 dark:text-yellow-400'
     case 'system':
       return 'bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-400'
+    case 'behavior':
+    case 'streak':
+      return 'bg-red-50 dark:bg-red-900/30 text-red-600 dark:text-red-400'
+    case 'discipline':
+    case 'position':
+      return 'bg-yellow-50 dark:bg-yellow-900/30 text-yellow-600 dark:text-yellow-400'
     default:
-      return 'bg-primary-50 dark:bg-primary-900/30 text-primary-600 dark:text-primary-400'
+      return 'bg-primary-50 dark:bg-primary-900/30 text-primary-700 dark:text-primary-400'
   }
 })
 const kindLabel = computed(() => {
@@ -232,10 +244,14 @@ const kindLabel = computed(() => {
     return 'News'
   }
   switch (c.type) {
-    case 'earnings': return 'Earnings'
-    case 'system':   return 'Getting started'
-    case 'edge':     return 'Edge'
-    default:         return 'Insight'
+    case 'earnings':   return 'Earnings'
+    case 'system':     return 'Getting started'
+    case 'edge':       return 'Edge'
+    case 'behavior':   return 'Tendency'
+    case 'discipline': return 'Discipline'
+    case 'streak':     return 'Streak'
+    case 'position':   return 'Open position'
+    default:           return 'Insight'
   }
 })
 const sourceLabel = computed(() => {
@@ -243,6 +259,7 @@ const sourceLabel = computed(() => {
   if (current.value.source === 'ai') return 'AI generated'
   if (current.value.source === 'context') return 'Open positions'
   if (current.value.source === 'system') return 'Getting started'
+  if (['behavior', 'discipline', 'streak'].includes(current.value.type)) return 'From your trading history'
   return 'Data driven'
 })
 

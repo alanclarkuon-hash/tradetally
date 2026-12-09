@@ -47,6 +47,7 @@ router.get('/overview', authenticate, reportAccountPnl, analyticsController.getO
  */
 router.get('/maemfe', authenticate, requirePro, reportAccountPnl, analyticsController.getMAEMFE);
 router.get('/maemfe/trades', authenticate, requirePro, reportAccountPnl, analyticsController.getMAEMFETrades);
+router.get('/what-if', authenticate, requirePro, reportAccountPnl, analyticsController.getWhatIfSimulation);
 
 /**
  * @swagger

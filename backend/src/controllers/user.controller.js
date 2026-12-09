@@ -54,6 +54,10 @@ function handleAccountDeletionError(error, res, next) {
   return next(error);
 }
 
+// Tour ids come from frontend/src/constants/featureTours.js.
+const FEATURE_TOUR_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const FEATURE_TOUR_STATUSES = new Set(['completed', 'dismissed']);
+
 const userController = {
   /**
    * Mark guided onboarding as completed (so modal is not shown again)
@@ -63,6 +67,45 @@ const userController = {
     try {
       await User.markOnboardingCompleted(req.user.id);
       res.json({ success: true, message: 'Onboarding completed' });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  /**
+   * Record that the user completed or dismissed a new-feature tour.
+   * POST /api/users/feature-tours/:tourId  { status: 'completed' | 'dismissed', lastStep? }
+   */
+  async setFeatureTourStatus(req, res, next) {
+    try {
+      const { tourId } = req.params;
+      const { status, lastStep } = req.body || {};
+      if (!FEATURE_TOUR_ID.test(String(tourId || ''))) {
+        return res.status(400).json({ error: 'Invalid tour id' });
+      }
+      if (!FEATURE_TOUR_STATUSES.has(status)) {
+        return res.status(400).json({ error: "status must be 'completed' or 'dismissed'" });
+      }
+      const step = Number.isInteger(lastStep) && lastStep >= 0 && lastStep < 1000 ? lastStep : null;
+      const row = await User.setFeatureTourStatus(req.user.id, tourId, status, step);
+      res.json({ success: true, tour: row });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  /**
+   * Clear a tour so it shows again (used by the ?tour= replay link).
+   * DELETE /api/users/feature-tours/:tourId
+   */
+  async resetFeatureTour(req, res, next) {
+    try {
+      const { tourId } = req.params;
+      if (!FEATURE_TOUR_ID.test(String(tourId || ''))) {
+        return res.status(400).json({ error: 'Invalid tour id' });
+      }
+      await User.resetFeatureTour(req.user.id, tourId);
+      res.json({ success: true });
     } catch (error) {
       next(error);
     }
@@ -91,7 +134,9 @@ const userController = {
    */
   async getOnboardingStatus(req, res, next) {
     try {
-      const user = await User.findById(req.user.id);
+      const user = req.user?.created_at !== undefined
+        ? req.user
+        : await User.findById(req.user.id);
       if (!user) {
         return res.status(404).json({ error: 'User not found' });
       }
@@ -102,13 +147,11 @@ const userController = {
 
       const query = `
         SELECT
-          (SELECT COUNT(*) FROM trades WHERE user_id = $1) as trade_count,
-          (SELECT COUNT(*) FROM import_logs WHERE user_id = $1 AND status = 'completed') as import_count
+          (EXISTS(SELECT 1 FROM trades WHERE user_id = $1)
+           OR EXISTS(SELECT 1 FROM import_logs WHERE user_id = $1 AND status = 'completed')) as has_activated
       `;
       const result = await db.query(query, [req.user.id]);
-      const tradeCount = parseInt(result.rows[0].trade_count) || 0;
-      const importCount = parseInt(result.rows[0].import_count) || 0;
-      const hasActivated = tradeCount > 0 || importCount > 0;
+      const hasActivated = Boolean(result.rows[0]?.has_activated);
 
       res.json({
         is_new: isNew,
@@ -122,8 +165,10 @@ const userController = {
 
   async getProfile(req, res, next) {
     try {
-      const user = await User.findById(req.user.id);
-      const settings = await User.getSettings(req.user.id);
+      const [user, settings] = await Promise.all([
+        User.findById(req.user.id),
+        User.getSettings(req.user.id)
+      ]);
 
       const safeUser = user ? {
         id: user.id,
@@ -438,6 +483,7 @@ const userController = {
       }
 
       const user = await User.updateRole(userId, role);
+      clearAuthUserCache(userId);
       res.json({ user, message: `User role updated to ${role}` });
     } catch (error) {
       next(error);
@@ -461,6 +507,7 @@ const userController = {
       }
 
       const user = await User.updateStatus(userId, isActive);
+      clearAuthUserCache(userId);
       res.json({ user, message: `User ${isActive ? 'activated' : 'deactivated'}` });
     } catch (error) {
       next(error);

@@ -3,7 +3,7 @@
     <!-- Trigger Button -->
     <button
       @click="toggleDropdown"
-      class="flex items-center space-x-2 px-3 py-2 text-sm rounded-md text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+      class="btn-ghost btn-sm space-x-2"
       :title="selectedAccountLabel"
       :aria-expanded="isOpen"
       aria-haspopup="menu"
@@ -38,7 +38,7 @@
     >
       <div
         v-if="isOpen"
-        class="absolute left-0 mt-2 w-72 rounded-md shadow-lg bg-white dark:bg-gray-800 ring-1 ring-black ring-opacity-5 dark:ring-gray-700 z-50"
+        class="popover absolute left-0 mt-2 w-72 z-40"
       >
         <div class="py-1" role="menu">
           <!-- Header -->

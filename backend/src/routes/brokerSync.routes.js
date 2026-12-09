@@ -67,6 +67,9 @@ router.post('/connections/etoro', brokerSyncLimiter, validate(schemas.brokerSync
 router.post('/connections/okx', brokerSyncLimiter, validate(schemas.brokerSyncOkxConnection), brokerSyncController.addOkxConnection);
 router.post('/connections/kraken', brokerSyncLimiter, validate(schemas.brokerSyncKrakenConnection), brokerSyncController.addKrakenConnection);
 
+// Add a key-based broker/exchange connection (ProjectX, crypto exchanges, ...)
+router.post('/connections/credential/:brokerType', brokerSyncLimiter, validate(schemas.brokerSyncCredentialConnection), brokerSyncController.addCredentialConnection);
+
 // Initialize Schwab OAuth flow
 router.post('/connections/schwab/init', brokerSyncLimiter, brokerSyncController.initSchwabOAuth);
 

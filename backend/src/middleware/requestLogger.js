@@ -2,7 +2,7 @@ const morgan = require('morgan');
 
 // Never put query values (including credentials and OAuth codes) in access logs.
 // Read the original path so mounted routers cannot change what is recorded.
-morgan.token('safe-path', req => (req.originalUrl || req.url || '/').split(/[?#]/, 1)[0]);
+morgan.token('safe-path', req => require('../utils/redactSecretUrl').redactSecretUrl(require('../utils/redactSecretUrl').redactSecretUrl((req.originalUrl || req.url || '/').split(/[?#]/, 1)[0])));
 morgan.token('request-id', req => req.requestId || '-');
 
 function createRequestLogger(options = {}) {

@@ -5,10 +5,9 @@ const tradeController = require('../controllers/trade.controller');
 const { authenticate, optionalAuth, requireAdmin } = require('../middleware/auth');
 const { flexibleAuth, flexibleOptionalAuth, requireApiScope } = require('../middleware/apiKeyAuth');
 const { validate, schemas } = require('../middleware/validation');
-const multer = require('multer');
 const imageUpload = require('../middleware/upload');
 const { requiresTier } = require('../middleware/tierAuth');
-const { createRateLimiter } = require('../utils/rateLimit');
+const { upload, importLimiter } = require('../middleware/tradeImportUpload');
 
 // Historical import repairs can remove arithmetic-noise lots. Resolve their
 // links only for the authenticated owner, keeping the actual trade editable.
@@ -31,44 +30,6 @@ async function resolveRepairedTrade(req, res, next) {
  *   name: Trades
  *   description: Trading operations and management
  */
-
-const upload = multer({
-  storage: multer.memoryStorage(), // Store in memory
-  limits: { fileSize: parseInt(process.env.MAX_FILE_SIZE) || 52428800 }, // 50MB default
-  fileFilter: (req, file, cb) => {
-    console.log('Multer fileFilter - file:', {
-      originalname: file.originalname,
-      mimetype: file.mimetype,
-      fieldname: file.fieldname
-    });
-
-    const name = file.originalname.toLowerCase();
-    // Trust supported export extensions — browsers/OSes report delimited and
-    // Sierra Chart files with many different mimetypes.
-    const isTradeExport = /\.(csv|txt|data)$/.test(name);
-    const isImage = /\.(jpe?g|png|gif)$/.test(name) && /^image\//.test(file.mimetype);
-
-    console.log('File validation:', { isTradeExport, isImage, actualMimetype: file.mimetype });
-
-    if (isTradeExport || isImage) {
-      return cb(null, true);
-    }
-    console.log('File rejected - invalid type');
-    cb(new Error('Invalid file type'));
-  }
-});
-
-// Each CSV import does up to 2 requests against this limiter (/import/validate
-// then /import), and delete operations share the same budget. The default of
-// 100 leaves room for ~50 bulk imports per 15-minute window. Self-hosters can
-// raise it via IMPORT_RATE_LIMIT_MAX if their users routinely bulk-import more.
-const importRateLimitMax = parseInt(process.env.IMPORT_RATE_LIMIT_MAX) || 100;
-const importRateLimitWindowMs = parseInt(process.env.IMPORT_RATE_LIMIT_WINDOW_MS) || 15 * 60 * 1000;
-const importLimiter = createRateLimiter({
-  windowMs: importRateLimitWindowMs,
-  max: importRateLimitMax,
-  message: 'Too many import requests. Please try again later.'
-});
 
 /**
  * @swagger
@@ -428,6 +389,7 @@ router.get('/analytics', flexibleAuth, reportAccountPnl, requireApiScope('trades
  */
 router.get('/analytics/monthly', flexibleAuth, reportAccountPnl, requireApiScope('trades:read'), tradeController.getMonthlyPerformance);
 router.get('/analytics/partial-exits', flexibleAuth, reportAccountPnl, requireApiScope('trades:read'), requiresTier('pro'), tradeController.getPartialExitAnalytics);
+router.get('/import-insight', authenticate, tradeController.getImportInsight);
 
 /**
  * @swagger
@@ -866,6 +828,7 @@ router.get('/:id/chart-data', authenticate, resolveRepairedTrade, tradeControlle
 router.get('/:id', flexibleOptionalAuth, reportAccountPnl, resolveRepairedTrade, tradeController.getTrade);
 router.put('/:id', flexibleAuth, requireApiScope('trades:write'), validate(schemas.updateTrade), tradeController.updateTrade);
 router.delete('/:id', flexibleAuth, requireApiScope('trades:write'), tradeController.deleteTrade);
+router.delete('/:id/import-warnings', flexibleAuth, requireApiScope('trades:write'), tradeController.dismissImportWarnings);
 /**
  * @swagger
  * /api/trades/{id}/fills:
@@ -938,11 +901,11 @@ router.post('/:id/split', authenticate, tradeController.splitTrade);
 router.post('/:id/attachments', authenticate, upload.single('file'), tradeController.uploadAttachment);
 router.delete('/:id/attachments/:attachmentId', authenticate, tradeController.deleteAttachment);
 // Image-specific routes
-router.post('/:id/images', authenticate, imageUpload.array('images', 10), tradeController.uploadTradeImages);
-router.get('/:id/images/:filename', optionalAuth, tradeController.getTradeImage);
-router.delete('/:id/images/:attachmentId', authenticate, tradeController.deleteTradeImage);
+router.post('/:id/images', flexibleAuth, requireApiScope('trades:write'), imageUpload.array('images', 10), tradeController.uploadTradeImages);
+router.get('/:id/images/:filename', flexibleOptionalAuth, requireApiScope('trades:read'), tradeController.getTradeImage);
+router.delete('/:id/images/:attachmentId', flexibleAuth, requireApiScope('trades:write'), tradeController.deleteTradeImage);
 // Chart management routes
-router.post('/:id/charts', authenticate, tradeController.addTradeChart);
+router.post('/:id/charts', flexibleAuth, requireApiScope('trades:write'), tradeController.addTradeChart);
 router.delete('/:id/charts/:chartId', authenticate, tradeController.deleteTradeChart);
 router.post('/:id/comments', authenticate, tradeController.addComment);
 router.get('/:id/comments', optionalAuth, tradeController.getComments);

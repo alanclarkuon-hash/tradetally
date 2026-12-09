@@ -37,7 +37,16 @@ jest.mock('../../src/config/database', () => ({
   query: jest.fn()
 }));
 
+jest.mock('../../src/services/optionStrategyGroupingService', () => ({
+  rebuildUserGroupsSafe: jest.fn().mockResolvedValue()
+}));
+
+jest.mock('../../src/services/achievementService', () => ({
+  checkAndAwardAchievements: jest.fn().mockResolvedValue()
+}));
+
 const schwabService = require('../../src/services/brokerSync/schwabService');
+const { schwab_closing_remainder_cases } = require('../../../tests/fixtures/trading-calculation-contracts.json');
 
 /**
  * Builds a realistic Schwab /transactions payload entry.
@@ -375,6 +384,7 @@ describe('Schwab parseTransactions (full payload -> trades)', () => {
         price: 100.25,
         quantity: 10,
         side: 'long',
+        action: 'buy',
         type: 'entry',
         orderId: '1006200000001'
       },
@@ -383,6 +393,7 @@ describe('Schwab parseTransactions (full payload -> trades)', () => {
         price: 103.75,
         quantity: 10,
         side: 'short', // CLOSING with negative amount maps to a sell-direction execution
+        action: 'sell', // stated explicitly so the P&L engine never infers it from side
         type: 'exit',
         orderId: '1006200000002'
       }
@@ -678,6 +689,68 @@ describe('Schwab parseTransactions (full payload -> trades)', () => {
     });
   });
 
+  test('a close larger than the in-window lots keeps the unmatched remainder as its own trade', () => {
+    // Regression: a 100-share sale against a 70-share synced lot matched 70
+    // and silently dropped the other 30 (opened before the sync window).
+    const trades = schwabService.parseTransactions([
+      schwabEquityTx({
+        orderId: 'mstr-buy-70',
+        time: '2026-01-05T15:49:00Z',
+        symbol: 'MSTR',
+        price: 166.57,
+        amount: 70,
+        positionEffect: 'OPENING',
+        netAmount: -11659.9,
+        feeItems: [{ feeType: 'SEC_FEE', cost: 0.1 }]
+      }),
+      schwabEquityTx({
+        orderId: 'mstr-sell-100',
+        time: '2026-11-04T12:39:00Z',
+        symbol: 'MSTR',
+        price: 136.71,
+        amount: -100,
+        positionEffect: 'CLOSING',
+        netAmount: 13671,
+        commissionCost: 1,
+        feeItems: [{ feeType: 'SEC_FEE', cost: 0.2 }]
+      })
+    ]);
+
+    expect(trades).toHaveLength(2);
+    const matched = trades.find(t => t.entryPrice !== null);
+    const remainder = trades.find(t => t.entryPrice === null);
+
+    expect(matched).toMatchObject({
+      symbol: 'MSTR',
+      quantity: 70,
+      entryPrice: 166.57,
+      exitPrice: 136.71,
+      exitTime: '2026-11-04T12:39:00Z'
+    });
+    expect(matched.commission).toBeCloseTo(0.7, 10); // 70% of the $1 exit commission
+    expect(matched.fees).toBeCloseTo(0.1 + 0.14, 10); // all entry fee + 70% of exit fee
+
+    expect(remainder).toMatchObject({
+      symbol: 'MSTR',
+      side: 'long',
+      quantity: 30,
+      entryPrice: null,
+      exitPrice: 136.71,
+      entryTime: null,
+      exitTime: '2026-11-04T12:39:00Z',
+      tradeDate: '2026-11-04'
+    });
+    expect(remainder.commission).toBeCloseTo(0.3, 10);
+    expect(remainder.fees).toBeCloseTo(0.06, 10);
+    expect(remainder.pnl).toBeCloseTo(13671 * 0.3, 6);
+    expect(remainder.executionData).toEqual([
+      expect.objectContaining({ type: 'exit', quantity: 30, action: 'sell', orderId: 'mstr-sell-100' })
+    ]);
+
+    // Nothing is left open: the 70-share lot was fully consumed.
+    expect(trades.filter(t => t.exitPrice === null)).toHaveLength(0);
+  });
+
   test('unclosed opening transaction maps to an open trade with null exit fields', () => {
     const trades = schwabService.parseTransactions([
       schwabEquityTx({
@@ -729,6 +802,123 @@ describe('Schwab option symbol parsing', () => {
 
     expect(schwabService._parseSchwabOptionSymbol('AAPL')).toBeNull();
     expect(schwabService._parseSchwabOptionSymbol('SPY 261332C00500000')).toBeNull(); // month 13 invalid
+  });
+});
+
+describe('Schwab closing remainder imports', () => {
+  const Trade = require('../../src/models/Trade');
+  const db = require('../../src/config/database');
+  const AnalyticsCache = require('../../src/services/analyticsCache');
+  let stored_rows;
+
+  function as_existing_row(trade) {
+    return {
+      symbol: trade.symbol,
+      side: trade.side,
+      quantity: trade.quantity,
+      entry_price: trade.entryPrice,
+      exit_price: trade.exitPrice,
+      entry_time: trade.entryTime,
+      exit_time: trade.exitTime,
+      trade_date: trade.tradeDate,
+      pnl: trade.pnl,
+      instrument_type: trade.instrumentType,
+      account_identifier: trade.accountIdentifier,
+      executions: JSON.stringify(trade.executionData)
+    };
+  }
+
+  function parse_case(fixture) {
+    return schwabService.parseTransactions([
+      schwabEquityTx({
+        orderId: fixture.entry.order_id,
+        time: fixture.entry.datetime,
+        symbol: fixture.symbol,
+        price: fixture.entry.price,
+        amount: fixture.entry.quantity,
+        positionEffect: 'OPENING',
+        accountIdentifier: fixture.account_identifier
+      }),
+      schwabEquityTx({
+        orderId: fixture.exit.order_id,
+        time: fixture.exit.datetime,
+        symbol: fixture.symbol,
+        price: fixture.exit.price,
+        amount: -fixture.exit.quantity,
+        positionEffect: 'CLOSING',
+        netAmount: fixture.exit.price * fixture.exit.quantity,
+        accountIdentifier: fixture.account_identifier
+      })
+    ]);
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    stored_rows = [];
+    db.query.mockResolvedValue({ rows: [] });
+    jest.spyOn(schwabService, 'getExistingTrades').mockImplementation(async () => [...stored_rows]);
+    Trade.create.mockImplementation(async (user_id, trade) => {
+      stored_rows.push(as_existing_row(trade));
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    jest.clearAllMocks();
+  });
+
+  test.each(schwab_closing_remainder_cases)('$id: imports both portions once', async (fixture) => {
+    const trades = parse_case(fixture);
+    expect(trades.map(trade => trade.quantity)).toEqual([
+      fixture.expected.matched_quantity, fixture.expected.remainder_quantity
+    ]);
+
+    const first_sync = await schwabService.importTrades('user-1', 'conn-1', trades);
+    expect(first_sync).toMatchObject({ imported: 2, duplicates: 0, failed: 0 });
+    expect(stored_rows.reduce((sum, row) => sum + row.quantity, 0)).toBe(fixture.expected.total_quantity);
+
+    const second_sync = await schwabService.importTrades('user-1', 'conn-1', parse_case(fixture));
+    expect(second_sync).toMatchObject({ imported: 0, duplicates: 2, failed: 0 });
+    expect(Trade.create).toHaveBeenCalledTimes(2);
+    expect(AnalyticsCache.invalidate).toHaveBeenCalledWith('user-1');
+  });
+
+  test.each(schwab_closing_remainder_cases)('$id: recovers the remainder beside a previously imported sale', async (fixture) => {
+    const trades = parse_case(fixture);
+    stored_rows.push(as_existing_row(trades.find(trade => trade.entryPrice !== null)));
+
+    const recovery = await schwabService.importTrades('user-1', 'conn-1', trades);
+    expect(recovery).toMatchObject({ imported: 1, duplicates: 1, failed: 0 });
+    expect(Trade.create).toHaveBeenCalledWith('user-1', expect.objectContaining({
+      quantity: fixture.expected.remainder_quantity, entryPrice: null
+    }), expect.any(Object));
+    expect(stored_rows.reduce((sum, row) => sum + row.quantity, 0)).toBe(fixture.expected.total_quantity);
+
+    const repeat = await schwabService.importTrades('user-1', 'conn-1', parse_case(fixture));
+    expect(repeat).toMatchObject({ imported: 0, duplicates: 2, failed: 0 });
+  });
+
+  test('does not confuse equal portions when the exit-only portion is imported first', async () => {
+    const trades = parse_case(schwab_closing_remainder_cases[1]).reverse();
+    const result = await schwabService.importTrades('user-1', 'conn-1', trades);
+    expect(result).toMatchObject({ imported: 2, duplicates: 0, failed: 0 });
+  });
+
+  test('keeps a remainder deduplicated after its manual entry price and fill are supplied', async () => {
+    const fixture = schwab_closing_remainder_cases[1];
+    await schwabService.importTrades('user-1', 'conn-1', parse_case(fixture));
+    const remainder = stored_rows.find(row => row.entry_price === null);
+    remainder.entry_price = 120;
+    remainder.entry_time = '2025-12-01T15:00:00Z';
+    remainder.executions = JSON.stringify([
+      { type: 'entry', action: 'buy', quantity: fixture.expected.remainder_quantity,
+        price: 120, datetime: remainder.entry_time },
+      ...JSON.parse(remainder.executions)
+    ]);
+
+    const repeat = await schwabService.importTrades('user-1', 'conn-1', parse_case(fixture));
+    expect(repeat).toMatchObject({ imported: 0, duplicates: 2, failed: 0 });
+    expect(Trade.create).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -842,5 +1032,69 @@ describe('Schwab dedupe key construction (exit orderId|datetime)', () => {
     otherAccount.account_identifier = '****9999';
 
     expect(schwabService.isDuplicateTrade(trade, [otherAccount])).toBe(false);
+  });
+
+  // Schwab reports delisted equities by CUSIP. The first sync stored
+  // 00507V109, the resolver renamed it to ATVI, and the next sync re-imported
+  // the same fills because the raw symbols no longer matched.
+  test('a re-synced CUSIP trade matches the row already renamed to its ticker', () => {
+    const trade = buildRoundTripTrade();
+    trade.symbol = '00507V109';
+    trade.cusip = '00507V109';
+    const existing = asExistingRow(buildRoundTripTrade());
+    existing.symbol = 'ATVI';
+
+    // Without a known alias the raw symbols differ and nothing else can tie them together.
+    expect(schwabService.isDuplicateTrade(trade, [existing])).toBe(false);
+
+    trade.resolvedSymbol = 'ATVI';
+    expect(schwabService.isDuplicateTrade(trade, [existing])).toBe(true);
+  });
+
+  test('an incoming ticker trade matches a stored row that still carries its CUSIP', () => {
+    const trade = buildRoundTripTrade();
+    trade.symbol = 'ATVI';
+    trade.cusip = '00507V109';
+    const existing = asExistingRow(buildRoundTripTrade());
+    existing.symbol = '00507V109';
+
+    expect(schwabService.isDuplicateTrade(trade, [existing])).toBe(true);
+  });
+
+  test('CUSIP aliases never bridge option trades to an equity row', () => {
+    const trade = buildRoundTripTrade();
+    trade.symbol = '00507V109';
+    trade.resolvedSymbol = 'ATVI';
+    trade.instrumentType = 'option';
+    const existing = asExistingRow(buildRoundTripTrade());
+    existing.symbol = 'ATVI';
+
+    expect(schwabService.isDuplicateTrade(trade, [existing])).toBe(false);
+  });
+
+  test('annotateCusipAliases attaches known tickers to incoming CUSIP symbols only', async () => {
+    const db = require('../../src/config/database');
+    db.query.mockResolvedValueOnce({ rows: [{ cusip: '00507V109', ticker: 'ATVI' }] });
+
+    const cusipTrade = { symbol: '00507V109' };
+    const tickerTrade = { symbol: 'AAPL' };
+    const unknownCusip = { symbol: '92840Q103' };
+
+    await schwabService.annotateCusipAliases('user-1', [cusipTrade, tickerTrade, unknownCusip]);
+
+    expect(db.query).toHaveBeenCalledTimes(1);
+    expect(db.query.mock.calls[0][1]).toEqual([['00507V109', '92840Q103'], 'user-1']);
+    expect(cusipTrade.resolvedSymbol).toBe('ATVI');
+    expect(tickerTrade.resolvedSymbol).toBeUndefined();
+    expect(unknownCusip.resolvedSymbol).toBeUndefined();
+  });
+
+  test('annotateCusipAliases skips the lookup when no incoming symbol is a CUSIP', async () => {
+    const db = require('../../src/config/database');
+    db.query.mockClear();
+
+    await schwabService.annotateCusipAliases('user-1', [{ symbol: 'AAPL' }, { symbol: 'MSFT' }]);
+
+    expect(db.query).not.toHaveBeenCalled();
   });
 });

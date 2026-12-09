@@ -120,6 +120,12 @@ const router = createRouter({
       meta: { requiresAuth: true }
     },
     {
+      path: '/ai-chat',
+      name: 'ai-chat',
+      component: () => import('@/views/AIChatView.vue'),
+      meta: { requiresAuth: true }
+    },
+    {
       path: '/metrics/monthly',
       name: 'monthly-performance',
       component: () => import('@/views/MonthlyPerformanceView.vue'),
@@ -131,6 +137,13 @@ const router = createRouter({
       component: () => import('@/views/EdgeReportView.vue'),
       // /api/edge-reports/* is Pro-only; free users go to the upgrade page.
       meta: { requiresAuth: true, requiresTier: 'pro' }
+    },
+    {
+      path: '/metrics/tax-report',
+      name: 'tax-report',
+      component: () => import('@/views/TaxReportView.vue'),
+      // The report is open to every plan; only its file exports are Pro.
+      meta: { requiresAuth: true }
     },
     {
       path: '/metrics/allocations',
@@ -202,6 +215,12 @@ const router = createRouter({
       path: '/broker-sync',
       name: 'broker-sync',
       component: () => import('@/views/BrokerSyncView.vue'),
+      meta: { requiresAuth: true }
+    },
+    {
+      path: '/integrations',
+      name: 'integrations',
+      component: () => import('@/views/IntegrationsView.vue'),
       meta: { requiresAuth: true }
     },
     {
@@ -280,12 +299,6 @@ const router = createRouter({
       path: '/oauth/authorize',
       name: 'oauth-authorize',
       component: () => import('@/views/OAuth/AuthorizeView.vue')
-    },
-    {
-      path: '/billing',
-      name: 'billing',
-      component: () => import('@/views/BillingView.vue'),
-      meta: { requiresAuth: true }
     },
     {
       path: '/public',
@@ -407,16 +420,6 @@ const router = createRouter({
       name: 'notifications',
       component: () => import('@/views/NotificationsView.vue'),
       meta: { requiresAuth: true, requiresTier: 'pro' }
-    },
-    {
-      path: '/leaderboard',
-      name: 'leaderboard',
-      component: () => import('@/views/GamificationView.vue'),
-      meta: { requiresAuth: true }
-    },
-    {
-      path: '/gamification',
-      redirect: '/leaderboard'
     },
     // Backwards-compatible redirects for renamed routes
     {
@@ -577,5 +580,34 @@ router.afterEach((to) => {
     trackFeatureUsage(to.name, { path: to.path })
   }
 })
+
+// Track prefetched async route loaders so each chunk is warmed at most once
+const prefetchedRouteLoaders = new WeakSet()
+
+export function prefetchRoute(to) {
+  if (!to) return
+  try {
+    const resolved = router.resolve(to)
+    for (const record of resolved.matched) {
+      const loader = record.components?.default
+      if (typeof loader === 'function' && !prefetchedRouteLoaders.has(loader)) {
+        prefetchedRouteLoaders.add(loader)
+        Promise.resolve(loader()).catch(() => {
+          prefetchedRouteLoaders.delete(loader)
+        })
+      }
+    }
+  } catch {
+    // Ignore invalid route targets during prefetch
+  }
+}
+
+const CORE_AUTHENTICATED_ROUTES = ['/dashboard', '/trades', '/diary', '/calendar', '/metrics']
+
+export function prefetchCoreRoutes() {
+  for (const path of CORE_AUTHENTICATED_ROUTES) {
+    prefetchRoute(path)
+  }
+}
 
 export default router

@@ -22,7 +22,7 @@ function assertDate(value, name) {
 
 function accountCondition(params, accounts, alias = 't') {
   if (!Array.isArray(accounts) || accounts.length === 0) return '';
-  return 'AND '+accountPredicate(accounts,params,`${alias}.account_identifier`);
+  return ' AND '+accountPredicate(accounts,params,`${alias}.account_identifier`);
 }
 
 function localParts(value, timezone) {

@@ -58,6 +58,8 @@ const tradesStoreMock = {
       comment_count: 0
     }
   ],
+  sorting: {sortBy:'entryDate',sortDirection:'desc'},
+  setSort:vi.fn(),
   currentTrade: null,
   loading: false,
   initialLoading: false,
@@ -92,7 +94,7 @@ vi.mock('@/stores/trades', () => ({ useTradesStore: () => tradesStoreMock }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({}) }))
 vi.mock('@/stores/uiPreferences', () => ({ useUiPreferencesStore: () => ({ notifyChanged: vi.fn() }) }))
 vi.mock('@/composables/useGlobalAccountFilter', () => ({
-  useGlobalAccountFilter: () => ({ selectedAccount: { value: null },accounts:{value:[{value:'account',currency:'USD'}]},fetchAccounts:vi.fn() })
+  useGlobalAccountFilter: () => ({ selectedAccount: { value: null }, accounts: { value: [] }, fetchAccounts: vi.fn(),accounts:{value:[{value:'account',currency:'USD'}]},fetchAccounts:vi.fn() })
 }))
 vi.mock('@/composables/useUserTimezone', () => ({
   useUserTimezone: () => ({ formatTime: (value) => value, userTimezone: 'UTC' })

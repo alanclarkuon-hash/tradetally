@@ -15,6 +15,9 @@ const accounts = ref([])
 const loading = ref(false)
 const error = ref(null)
 const initialized = ref(false)
+const hasFetched = ref(false)
+let lastFetchedAt = 0
+const ACCOUNTS_FRESH_MS = 30 * 1000
 
 function normalizeStoredAccount(value) {
   if (value == null) return null
@@ -109,6 +112,9 @@ export function useGlobalAccountFilter() {
   async function fetchAccounts(options = {}) {
     if (loading.value) return
     const force = options.force === true
+    if (!force && hasFetched.value && Date.now() - lastFetchedAt < ACCOUNTS_FRESH_MS) {
+      return
+    }
     loading.value = true
     error.value = null
     try {

@@ -11,7 +11,7 @@
       <!-- Badge for unread count -->
       <span
         v-if="unreadCount > 0"
-        class="absolute -top-1 -right-1 bg-red-500 text-white text-xs rounded-full h-5 w-5 flex items-center justify-center font-medium"
+        class="absolute top-0 right-0 bg-primary-700 text-white text-xs leading-none rounded-full h-[18px] min-w-[18px] px-1 flex items-center justify-center font-semibold tabular-nums"
       >
         {{ unreadCount > 99 ? '99+' : unreadCount }}
       </span>
@@ -28,24 +28,24 @@
     >
       <div
         v-if="isOpen"
-        class="absolute w-96 bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 z-50"
+        class="absolute w-96 dropdown-menu rounded-lg z-40"
         :class="placementClasses"
         @click.stop
       >
         <!-- Header -->
         <div class="px-4 py-3 border-b border-gray-200 dark:border-gray-700">
           <div class="flex items-center justify-between">
-            <h3 class="text-lg font-semibold text-gray-900 dark:text-white">
+            <h3 class="heading-card">
               Notifications
             </h3>
             <button
               v-if="notifications.length > 0 && notifications.some(n => !n.is_read)"
               @click="markAllAsRead"
               :disabled="markingAsRead"
-              class="text-sm text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 disabled:opacity-50 disabled:cursor-not-allowed"
+              class="text-sm text-primary-700 hover:text-primary-800 dark:text-primary-400 dark:hover:text-primary-300 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <span v-if="markingAsRead" class="flex items-center">
-                <div class="animate-spin rounded-full h-3 w-3 border-b border-current mr-1"></div>
+                <div class="spinner h-3 w-3 spinner-current mr-1"></div>
                 Marking...
               </span>
               <span v-else>Mark all read</span>
@@ -55,8 +55,8 @@
 
         <!-- Notifications List -->
         <div class="max-h-96 overflow-y-auto">
-          <div v-if="loading" class="p-4 text-center">
-            <div class="animate-spin rounded-full h-6 w-6 border-b-2 border-primary-600 mx-auto"></div>
+          <div v-if="initialLoading" class="p-4 text-center">
+            <div class="spinner spinner-sm mx-auto"></div>
             <p class="text-sm text-gray-500 dark:text-gray-400 mt-2">Loading notifications...</p>
           </div>
 
@@ -65,13 +65,13 @@
             <p class="text-gray-500 dark:text-gray-400">No unread notifications</p>
             <router-link
               :to="allNotificationsLink"
-              class="text-sm text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 mt-2 inline-flex items-center gap-1.5"
+              class="text-sm text-primary-700 hover:text-primary-800 dark:text-primary-400 dark:hover:text-primary-300 mt-2 inline-flex items-center gap-1.5"
               @click="closeDropdown"
             >
               View all notifications
               <span
                 v-if="showProLock"
-                class="px-1.5 py-0.5 text-xs font-semibold rounded bg-primary-100 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300"
+                class="badge-primary"
               >Pro</span>
             </router-link>
           </div>
@@ -92,23 +92,23 @@
                   />
                   <ChatBubbleLeftRightIcon
                     v-else-if="notification.type === 'trade_comment'"
-                    class="h-5 w-5 text-primary-500"
+                    class="h-5 w-5 text-primary-700 dark:text-primary-400"
                   />
                   <TrophyIcon
                     v-else-if="notification.type === 'achievement_earned'"
-                    class="h-5 w-5 text-amber-500"
+                    class="h-5 w-5 text-yellow-500"
                   />
                   <ArrowTrendingUpIcon
                     v-else-if="notification.type === 'level_up' || notification.type === 'portfolio_alert'"
-                    class="h-5 w-5 text-emerald-500"
+                    class="h-5 w-5 text-green-700 dark:text-green-400"
                   />
                   <BellIcon
                     v-else-if="notification.type === 'web_mention_alert'"
-                    class="h-5 w-5 text-primary-500"
+                    class="h-5 w-5 text-primary-700 dark:text-primary-400"
                   />
                   <ArrowPathIcon
                     v-else-if="['broker_reauth_expiring', 'broker_reauth_required'].includes(notification.type)"
-                    class="h-5 w-5 text-amber-500"
+                    class="h-5 w-5 text-yellow-500"
                   />
                   <BellIcon v-else class="h-5 w-5 text-gray-400" />
                 </div>
@@ -128,7 +128,7 @@
                   
                   <!-- Additional info for price alerts -->
                   <div v-if="notification.type === 'price_alert' && notification.trigger_price" class="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                    Triggered at ${{ parseFloat(notification.trigger_price).toFixed(2) }}
+                    Triggered at {{ usd(parseFloat(notification.trigger_price)) }}
                   </div>
                   <div v-if="notification.type === 'web_mention_alert' && notification.metadata?.article_count" class="text-xs text-gray-500 dark:text-gray-400 mt-1">
                     {{ notification.metadata.article_count }} distinct articles
@@ -160,13 +160,13 @@
         <div v-if="notifications.length > 0" class="px-4 py-3 border-t border-gray-200 dark:border-gray-700">
           <router-link
             :to="allNotificationsLink"
-            class="text-sm text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 inline-flex items-center gap-1.5"
+            class="text-sm text-primary-700 hover:text-primary-800 dark:text-primary-400 dark:hover:text-primary-300 inline-flex items-center gap-1.5"
             @click="closeDropdown"
           >
             View all notifications
             <span
               v-if="showProLock"
-              class="px-1.5 py-0.5 text-xs font-semibold rounded bg-primary-100 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300"
+              class="badge-primary"
             >Pro</span>
           </router-link>
         </div>
@@ -207,7 +207,6 @@ const placementClasses = computed(() => {
 import { useUserTimezone } from '@/composables/useUserTimezone'
 import { useNotificationCenter } from '@/composables/useNotificationCenter'
 import { useNotification } from '@/composables/useNotification'
-import { useVisibilityPolling } from '@/composables/useVisibilityPolling'
 import { useProAccess } from '@/composables/useProAccess'
 
 // The full notifications page is Pro-only; send free users to the upgrade
@@ -226,11 +225,14 @@ const { showError } = useNotification()
 const {
   unreadCount,
   recentUnreadNotifications,
-  addUnreadNotifications,
-  reconcileUnreadCount,
+  pollingDisabled,
   setRecentUnreadNotifications,
   decrementUnreadCount,
-  clearUnreadState
+  clearUnreadState,
+  fetchUnreadCountShared,
+  subscribeUnreadPolling,
+  unsubscribeUnreadPolling,
+  disableSharedPolling
 } = useNotificationCenter()
 
 // Component state
@@ -238,15 +240,24 @@ const rootRef = ref(null)
 const isOpen = ref(false)
 const notifications = ref([])
 const loading = ref(false)
+const initialLoading = ref(true)
 const markingAsRead = ref(false)
-const pollingDisabled = ref(false)
 const dismissingIds = ref(new Set())
+let subscribedToPolling = false
 
-// Poll for unread count every 30 seconds (paused while the tab is hidden)
-const { start: startPolling, stop: stopPolling } = useVisibilityPolling(
-  () => fetchUnreadCount(),
-  30000
-)
+function ensurePollingSubscribed() {
+  if (!subscribedToPolling) {
+    subscribedToPolling = true
+    subscribeUnreadPolling()
+  }
+}
+
+function releasePollingSubscription() {
+  if (subscribedToPolling) {
+    subscribedToPolling = false
+    unsubscribeUnreadPolling()
+  }
+}
 
 // Computed
 const isAuthenticated = computed(() => authStore.isAuthenticated)
@@ -259,6 +270,7 @@ const toggleDropdown = async () => {
   if (isOpen.value) {
     if (recentUnreadNotifications.value.length > 0) {
       notifications.value = recentUnreadNotifications.value
+      initialLoading.value = false
     }
     await fetchNotifications()
   }
@@ -281,31 +293,16 @@ const handleEscKey = (event) => {
   }
 }
 
-const handleNotificationsUpdated = async (event) => {
-  if (!isAuthenticated.value || pollingDisabled.value) return
-
-  const unreadDelta = Number(event?.detail?.unreadDelta || 0)
-  const incomingNotifications = Array.isArray(event?.detail?.notifications)
-    ? event.detail.notifications
-    : []
-
-  addUnreadNotifications(unreadDelta, incomingNotifications)
-
-  if (incomingNotifications.length > 0 && isOpen.value) {
+const handleNotificationsUpdated = () => {
+  if (!isAuthenticated.value || pollingDisabled.value || !isOpen.value) return
+  if (recentUnreadNotifications.value.length > 0) {
     notifications.value = recentUnreadNotifications.value
   }
-
-  window.setTimeout(async () => {
-    await fetchUnreadCount()
+  window.setTimeout(() => {
     if (isOpen.value) {
-      await fetchNotifications()
+      fetchNotifications()
     }
   }, 250)
-}
-
-const disablePolling = () => {
-  pollingDisabled.value = true
-  stopPolling()
 }
 
 const fetchNotifications = async () => {
@@ -334,72 +331,38 @@ const fetchNotifications = async () => {
       notifications.value = []
       clearUnreadState()
       isOpen.value = false
-      disablePolling()
+      disableSharedPolling()
     }
   } catch (error) {
     console.error('Error fetching notifications:', error)
   } finally {
     loading.value = false
-  }
-}
-
-const fetchUnreadCount = async () => {
-  if (!isAuthenticated.value || pollingDisabled.value) return
-  
-  try {
-    const response = await fetch(`/api/notifications/unread-count?_t=${Date.now()}`, {
-      cache: 'no-store'
-    })
-    
-    if (response.ok) {
-      const data = await response.json()
-      reconcileUnreadCount(data.unread_count || 0)
-    } else if (response.status === 401 || response.status === 403) {
-      clearUnreadState()
-      disablePolling()
-    }
-  } catch (error) {
-    console.error('Error fetching unread count:', error)
-  }
-}
-
-async function readErrorMessage(response, fallback) {
-  try {
-    const data = await response.json()
-    return data?.message || data?.error || fallback
-  } catch {
-    return fallback
+    initialLoading.value = false
   }
 }
 
 const markAllAsRead = async () => {
   if (!isAuthenticated.value || markingAsRead.value) return
 
+  const previousNotifications = [...notifications.value]
+  markingAsRead.value = true
+  // Optimistically clear immediately for snappy UX
+  notifications.value = []
+  setRecentUnreadNotifications([])
+  clearUnreadState()
+
   try {
-    markingAsRead.value = true
-
-    try {
-      await api.post('/notifications/mark-all-read')
-    } catch (error) {
-      const message =
-        error.response?.data?.message
-        || error.response?.data?.error
-        || 'Could not mark notifications as read. Please try again.'
-      console.error('Failed to mark all notifications as read:', message)
-      showError('Notifications', message)
-      return
-    }
-
-    // The bell only shows unread notifications, so clear them immediately.
-    notifications.value = []
-    setRecentUnreadNotifications([])
-    clearUnreadState()
-
-    // Refresh the notifications and unread count to make sure they're accurate
-    await Promise.all([fetchNotifications(), fetchUnreadCount()])
+    await api.post('/notifications/mark-all-read')
   } catch (error) {
-    console.error('Error marking all notifications as read:', error)
-    showError('Notifications', 'Could not mark notifications as read. Please try again.')
+    const message =
+      error.response?.data?.message
+      || error.response?.data?.error
+      || 'Could not mark notifications as read. Please try again.'
+    console.error('Failed to mark all notifications as read:', message)
+    notifications.value = previousNotifications
+    setRecentUnreadNotifications(previousNotifications)
+    fetchUnreadCountShared({ force: true })
+    showError('Notifications', message)
   } finally {
     markingAsRead.value = false
   }
@@ -423,16 +386,21 @@ const dismissNotification = async (notification) => {
   if (!isAuthenticated.value || dismissingIds.value.has(notification.id)) return
 
   dismissingIds.value.add(notification.id)
-  // Trigger reactivity since Set mutations aren't tracked by Vue
   dismissingIds.value = new Set(dismissingIds.value)
+
+  // Optimistic removal so dismissing feels instantaneous
+  const previousNotifications = [...notifications.value]
+  notifications.value = notifications.value.filter(n => n.id !== notification.id)
+  setRecentUnreadNotifications(notifications.value)
+  decrementUnreadCount()
 
   try {
     await markSingleAsRead(notification)
-    notifications.value = notifications.value.filter(n => n.id !== notification.id)
-    setRecentUnreadNotifications(notifications.value)
-    decrementUnreadCount()
   } catch (error) {
     console.error('Error dismissing notification:', error)
+    notifications.value = previousNotifications
+    setRecentUnreadNotifications(previousNotifications)
+    fetchUnreadCountShared({ force: true })
     showError('Notifications', error.message || 'Could not dismiss notification.')
   } finally {
     dismissingIds.value.delete(notification.id)
@@ -440,33 +408,24 @@ const dismissNotification = async (notification) => {
   }
 }
 
-const handleNotificationClick = async (notification) => {
-  // Mark this notification as read
+const handleNotificationClick = (notification) => {
+  // Optimistically remove & decrement unread count so navigation is instant
   if (!notification.is_read) {
-    try {
-      await markSingleAsRead(notification)
-
-      // Remove the notification from the list (since we only show unread)
-      notifications.value = notifications.value.filter(n => n.id !== notification.id)
-
-      // Update unread count
-      setRecentUnreadNotifications(notifications.value)
-      decrementUnreadCount()
-    } catch (error) {
+    notifications.value = notifications.value.filter(n => n.id !== notification.id)
+    setRecentUnreadNotifications(notifications.value)
+    decrementUnreadCount()
+    markSingleAsRead(notification).catch((error) => {
       console.error('Error marking notification as read:', error)
-      showError('Notifications', error.message || 'Could not mark notification as read.')
-    }
+      fetchUnreadCountShared({ force: true })
+    })
   }
   
-  // Navigate based on notification type
+  // Navigate immediately based on notification type
   if (notification.type === 'trade_comment' && notification.trade_id) {
     router.push(`/trades/${notification.trade_id}`)
   } else if (notification.type === 'price_alert') {
     router.push('/price-alerts')
   } else if (['achievement_earned', 'level_up', 'challenge_joined', 'challenge_completed'].includes(notification.type)) {
-    // For achievement_earned notifications we pass the specific achievement
-    // id so the destination page can fire the cannon for that exact card and
-    // scroll/highlight it. Other types fall back to a generic celebration.
     const achievementId = notification.type === 'achievement_earned'
       ? notification.metadata?.achievement?.id
       : null
@@ -505,9 +464,7 @@ const formatTime = (timestamp) => {
 // Lifecycle
 onMounted(() => {
   if (isAuthenticated.value) {
-    pollingDisabled.value = false
-    fetchUnreadCount()
-    startPolling()
+    ensurePollingSubscribed()
   }
 
   window.addEventListener('notifications-updated', handleNotificationsUpdated)
@@ -516,6 +473,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  releasePollingSubscription()
   window.removeEventListener('notifications-updated', handleNotificationsUpdated)
   document.removeEventListener('mousedown', handleDocumentClick)
   document.removeEventListener('keydown', handleEscKey)
@@ -523,14 +481,17 @@ onUnmounted(() => {
 
 // Watch for auth changes
 import { watch } from 'vue'
+import { useCurrencyFormatter } from '@/composables/useCurrencyFormatter'
+
+const { formatCurrency: _fmtCurrency, formatSignedCurrency: _fmtSigned } = useCurrencyFormatter()
+// Behavioral, alert and market-data values arrive in USD (not converted to the display currency).
+const usd = (v, o = {}) => _fmtCurrency(Number(v) || 0, { currency: 'USD', ...o })
+const usdSigned = (v, o = {}) => _fmtSigned(Number(v) || 0, { currency: 'USD', ...o })
 watch(isAuthenticated, (newValue) => {
   if (newValue) {
-    pollingDisabled.value = false
-    fetchUnreadCount()
-    startPolling()
+    ensurePollingSubscribed()
   } else {
-    pollingDisabled.value = false
-    stopPolling()
+    releasePollingSubscription()
     notifications.value = []
     clearUnreadState()
     isOpen.value = false

@@ -482,7 +482,9 @@ class EmailService {
     userId,
     connectionId,
     expiringSoon = false,
-    expiresAt = null
+    expiresAt = null,
+    failureMessage = null,
+    instructions = null
   }) {
     if (!this.isConfigured()) {
       console.log('Email not configured, skipping broker reconnect email');
@@ -504,6 +506,16 @@ class EmailService {
       ? `Your ${safeBrokerName} authorization expires within 24 hours. Reauthorize now to keep TradeTally syncing without interruption. Your existing trades and sync settings will remain unchanged.`
       : `Your ${safeBrokerName} authorization expired, so TradeTally can no longer sync new trades. Your existing trades are safe. Reconnect the account to resume syncing without deleting or re-importing anything.`;
     const actionLabel = expiringSoon ? `Reauthorize ${safeBrokerName}` : `Reconnect ${safeBrokerName}`;
+    // Credential brokers (IBKR) explain exactly which check failed and what
+    // the user must do in the broker's own portal before reconnecting.
+    const detailParagraphs = [failureMessage, instructions]
+      .filter(Boolean)
+      .map(text => `
+      <p style="color: #52525b; font-size: 15px; line-height: 1.6; margin: 0 0 24px 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+        ${escapeHtml(text)}
+      </p>`)
+      .join('');
+    const detailText = [failureMessage, instructions].filter(Boolean).map(text => ` ${text}`).join('');
     const content = `
       <h1 style="color: #18181b; font-size: 22px; margin: 0 0 8px 0; font-weight: 700; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
         ${headline}
@@ -513,7 +525,7 @@ class EmailService {
       </p>
       <p style="color: #52525b; font-size: 15px; line-height: 1.6; margin: 0 0 24px 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
         ${body}
-      </p>
+      </p>${detailParagraphs}
       <div style="text-align: center; margin: 0 0 24px 0;">
         <a href="${reconnectUrl}" style="${this.getButtonStyle()}">
           ${actionLabel}
@@ -533,7 +545,7 @@ class EmailService {
       html: this.getBaseTemplate(subject, content),
       text: expiringSoon
         ? `Your ${brokerName} authorization expires within 24 hours. Reauthorize now to prevent a sync interruption: ${reconnectUrl}`
-        : `Your ${brokerName} authorization expired, so TradeTally can no longer sync new trades. Your existing trades are safe. Reconnect at ${reconnectUrl}.`,
+        : `Your ${brokerName} authorization expired, so TradeTally can no longer sync new trades.${detailText} Your existing trades are safe. Reconnect at ${reconnectUrl}.`,
       headers: {
         'X-Entity-Ref-ID': `broker-reauth-${connectionId}`,
         'Message-ID': `<broker-reauth-${connectionId}-${Date.now()}@tradetally.io>`
@@ -648,6 +660,169 @@ class EmailService {
     } catch (error) {
       console.error('Error sending weekly digest to', maskEmail(email), error);
       await this.logEmail({ recipient: email, subject: mailOptions.subject || 'weekly-digest', emailType: 'weekly_digest', htmlBody: mailOptions.html || null, textBody: mailOptions.text, status: 'failed', errorMessage: error.message, userId });
+      throw error;
+    }
+  }
+
+  /**
+   * Send the annual Year Wrapped announcement email with key year-in-review stats
+   * @param {string} email - Recipient email
+   * @param {string} username - Display name
+   * @param {object} wrapped - Year Wrapped summary payload
+   * @param {string} userId - User ID for tracking and unsubscribe links
+   */
+  static async sendYearWrappedEmail(email, username, wrapped, userId) {
+    if (!this.isConfigured()) {
+      console.log('[EMAIL] Email not configured, skipping year wrapped email');
+      return;
+    }
+
+    const year = wrapped.year || new Date().getFullYear();
+    const frontendUrl = process.env.FRONTEND_URL || 'https://tradetally.io';
+    const wrappedUrl = `${frontendUrl}/year-wrapped/${year}`;
+    const unsubscribeUrl = userId ? this.getUnsubscribeUrl(userId) : `${frontendUrl}/settings`;
+    const oneClickUnsubscribeUrl = userId ? this.getOneClickUnsubscribeUrl(userId) : unsubscribeUrl;
+    const safeUsername = escapeHtml(username || 'there');
+
+    const totalTrades = Number(wrapped.totalTrades || 0);
+    const totalPnL = Number(wrapped.totalPnL || 0);
+    const winRate = Number(wrapped.winRate || 0);
+    const tradingDays = Number(wrapped.tradingDays || 0);
+    const topSymbol = wrapped.topSymbol?.symbol ? escapeHtml(wrapped.topSymbol.symbol) : '-';
+    const bestStreak = Number(wrapped.streaks?.longestWinStreak || 0);
+    const diaryEntries = Number(wrapped.discipline?.diaryEntries || 0);
+    const totalR = wrapped.rMetrics?.totalR;
+
+    const pnlSign = totalPnL >= 0 ? '+' : '-';
+    const pnlFormatted = `${pnlSign}$${Math.abs(totalPnL).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    const pnlColor = totalPnL >= 0 ? '#16a34a' : '#dc2626';
+    const winRateFormatted = `${winRate.toFixed(1)}%`;
+
+    const font = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
+
+    const highlightItems = [];
+    if (tradingDays > 0) highlightItems.push(`${tradingDays} active trading days`);
+    if (bestStreak >= 2) highlightItems.push(`${bestStreak}-trade best win streak`);
+    if (typeof totalR === 'number' && Number.isFinite(totalR)) {
+      highlightItems.push(`${totalR >= 0 ? '+' : ''}${totalR.toFixed(1)}R net across R-tracked trades`);
+    }
+    if (diaryEntries > 0) highlightItems.push(`${diaryEntries} journal entries logged`);
+
+    const highlightsHtml = highlightItems.length > 0
+      ? `
+      <div style="background-color: #fafafa; border: 1px solid #f4f4f5; border-radius: 8px; padding: 16px 20px; margin: 0 0 28px 0;">
+        <p style="color: #71717a; font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; margin: 0 0 10px 0; font-weight: 600; font-family: ${font};">
+          Year Highlights
+        </p>
+        <ul style="margin: 0; padding-left: 18px; color: #3f3f46; font-size: 14px; line-height: 1.7; font-family: ${font};">
+          ${highlightItems.map(item => `<li>${escapeHtml(item)}</li>`).join('')}
+        </ul>
+      </div>`
+      : '';
+
+    const content = `
+      <p style="color: #71717a; font-size: 12px; text-transform: uppercase; letter-spacing: 0.8px; font-weight: 600; margin: 0 0 8px 0; font-family: ${font};">
+        ${year} Year in Review
+      </p>
+      <h1 style="color: #18181b; font-size: 24px; margin: 0 0 10px 0; font-weight: 700; line-height: 1.25; font-family: ${font};">
+        Your ${year} Trading Wrapped is ready
+      </h1>
+      <p style="color: #52525b; font-size: 15px; line-height: 1.6; margin: 0 0 24px 0; font-family: ${font};">
+        Hi ${safeUsername}, here is a snapshot of your ${year} trading performance. Open your full interactive review to see your monthly progression, setups, R-multiples, and discipline metrics.
+      </p>
+
+      <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" style="margin: 0 0 12px 0;">
+        <tr>
+          <td style="padding: 16px; background-color: #fafafa; border: 1px solid #f4f4f5; border-radius: 8px 0 0 0; width: 50%; text-align: center;">
+            <p style="color: #71717a; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; margin: 0 0 6px 0; font-family: ${font};">Total P&amp;L</p>
+            <p style="color: ${pnlColor}; font-size: 24px; font-weight: 700; margin: 0; font-family: ${font};">${pnlFormatted}</p>
+          </td>
+          <td style="padding: 16px; background-color: #fafafa; border: 1px solid #f4f4f5; border-left: none; border-radius: 0 8px 0 0; width: 50%; text-align: center;">
+            <p style="color: #71717a; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; margin: 0 0 6px 0; font-family: ${font};">Closed Trades</p>
+            <p style="color: #18181b; font-size: 24px; font-weight: 700; margin: 0; font-family: ${font};">${totalTrades.toLocaleString('en-US')}</p>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding: 16px; background-color: #fafafa; border: 1px solid #f4f4f5; border-top: none; border-radius: 0 0 0 8px; width: 50%; text-align: center;">
+            <p style="color: #71717a; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; margin: 0 0 6px 0; font-family: ${font};">Win Rate</p>
+            <p style="color: #18181b; font-size: 24px; font-weight: 700; margin: 0; font-family: ${font};">${winRateFormatted}</p>
+          </td>
+          <td style="padding: 16px; background-color: #fafafa; border: 1px solid #f4f4f5; border-top: none; border-left: none; border-radius: 0 0 8px 0; width: 50%; text-align: center;">
+            <p style="color: #71717a; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; margin: 0 0 6px 0; font-family: ${font};">Top Symbol</p>
+            <p style="color: #18181b; font-size: 24px; font-weight: 700; margin: 0; font-family: ${font};">${topSymbol}</p>
+          </td>
+        </tr>
+      </table>
+
+      ${highlightsHtml}
+
+      <div style="text-align: center; margin: 0 0 8px 0;">
+        <a href="${wrappedUrl}" style="${this.getButtonStyle()}">View Your ${year} Wrapped</a>
+      </div>
+      ${this.getMarketingFooter(unsubscribeUrl)}
+    `;
+
+    const trackingId = userId
+      ? await this.recordEmailEngagement(userId, 'year_wrapped', { year, totalTrades, totalPnL })
+      : null;
+    let html = this.getBaseTemplate(`Your ${year} Trading Wrapped`, content);
+    html = this.injectTrackingPixel(html, trackingId);
+
+    const text = [
+      `Your ${year} Trading Wrapped is ready`,
+      '',
+      `Hi ${username || 'there'},`,
+      `Total P&L: ${pnlFormatted}`,
+      `Closed Trades: ${totalTrades}`,
+      `Win Rate: ${winRateFormatted}`,
+      `Top Symbol: ${wrapped.topSymbol?.symbol || '-'}`,
+      ...(highlightItems.length > 0 ? ['', ...highlightItems.map(i => `- ${i}`)] : []),
+      '',
+      `View your full ${year} Wrapped: ${wrappedUrl}`,
+      `Unsubscribe: ${unsubscribeUrl}`
+    ].join('\n');
+
+    const mailOptions = {
+      from: { name: 'TradeTally', address: process.env.EMAIL_FROM || 'noreply@tradetally.io' },
+      to: email,
+      subject: `Your ${year} Trading Year in Review - TradeTally`,
+      html,
+      text,
+      headers: {
+        'List-Unsubscribe': `<${oneClickUnsubscribeUrl}>`,
+        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        'X-Entity-Ref-ID': `year-wrapped-${year}-${Date.now()}`,
+        'Message-ID': `<year-wrapped-${year}-${Date.now()}@tradetally.io>`
+      }
+    };
+
+    try {
+      const transporter = this.createTransporter();
+      await transporter.sendMail(mailOptions);
+      console.log(`[EMAIL] Year Wrapped (${year}) sent to`, maskEmail(email));
+      await this.logEmail({
+        recipient: email,
+        subject: mailOptions.subject,
+        emailType: 'year_wrapped',
+        htmlBody: mailOptions.html || null,
+        textBody: mailOptions.text,
+        status: 'sent',
+        userId,
+        metadata: { year, totalTrades, totalPnL }
+      });
+    } catch (error) {
+      console.error(`[EMAIL] Error sending Year Wrapped (${year}) to`, maskEmail(email), error);
+      await this.logEmail({
+        recipient: email,
+        subject: mailOptions.subject,
+        emailType: 'year_wrapped',
+        htmlBody: mailOptions.html || null,
+        textBody: mailOptions.text,
+        status: 'failed',
+        errorMessage: error.message,
+        userId,
+        metadata: { year }
+      });
       throw error;
     }
   }

@@ -7,10 +7,20 @@ const { getFuturesPointValue, getFuturesTickSize, extractUnderlyingFromFuturesSy
 const { computeTradePnl } = require('../services/pnlEngine');
 const logger = require('../utils/logger');
 const { toSnakeCase } = require('../utils/caseConvert');
+
+// Trade-level import warnings are stored as a JSON array or SQL NULL (never an
+// empty array), so "no warnings" is a single, indexable state.
+function serializeImportWarnings(value) {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  return JSON.stringify(value);
+}
 const { buildTradeDateRangeClause } = require('../utils/tradeDateFilter');
 const OptionStrategyGroupingService = require('../services/optionStrategyGroupingService');
 const { getPublicTradeSqlColumns } = require('../utils/publicTrade');
 const BrokerTradeExclusions = require('../services/brokerTradeExclusions');
+const AppError = require('../utils/AppError');
+const { convertExcursionInputs } = require('../utils/excursionUnits');
+const memoryCache = require('../utils/cache');
 /**
  * Round a numeric value to fit database precision
  * DECIMAL(20, 8) allows up to 12 integer digits and 8 decimal places
@@ -33,6 +43,40 @@ function normalizeUnderlyingSymbol(value) {
   if (value === null || value === undefined) return null;
   const normalized = String(value).trim().toUpperCase();
   return normalized || null;
+}
+
+// OCC option symbol: root (1-6 letters, optionally space padded), YYMMDD,
+// C/P, strike * 1000 as 8 digits. e.g. "AAPL  260117C00200000".
+const OCC_SYMBOL_PATTERN = /^([A-Z]{1,6})\s*(\d{2})(\d{2})(\d{2})([CP])(\d{8})$/i;
+function parseOccSymbol(symbol) {
+  const match = String(symbol || '').trim().toUpperCase().match(OCC_SYMBOL_PATTERN);
+  if (!match) return null;
+  const [, root, yy, mm, dd, type, strike] = match;
+  return {
+    underlyingSymbol: root,
+    expirationDate: `20${yy}-${mm}-${dd}`,
+    optionType: type === 'C' ? 'call' : 'put',
+    strikePrice: Number(strike) / 1000
+  };
+}
+
+// Mirror of the trades.check_options_fields constraint, so a bad option
+// payload is rejected with a 400 instead of a Postgres error (500).
+function missingOptionFields({ strikePrice, expirationDate, optionType, underlyingSymbol }) {
+  const missing = [];
+  if (strikePrice === undefined || strikePrice === null || strikePrice === '') missing.push('strikePrice');
+  if (!expirationDate) missing.push('expirationDate');
+  if (!optionType) missing.push('optionType');
+  if (!underlyingSymbol) missing.push('underlyingSymbol');
+  return missing;
+}
+
+function optionFieldsError(missing) {
+  return new AppError(400, {
+    error: 'Validation Error',
+    message: `Option trades require ${missing.join(', ')}`,
+    missing_fields: missing
+  });
 }
 
 function normalizeInstrumentType(instrumentType, symbol = null) {
@@ -123,7 +167,8 @@ class Trade {
       brokerConnectionId, accountIdentifier, account_identifier, broker_trade_id,
       conid, manualTargetHitFirst,
       postExitWindowOverrideMinutes, post_exit_window_override_minutes,
-      postExitMae, postExitMfe, post_exit_mae, post_exit_mfe
+      postExitMae, postExitMfe, post_exit_mae, post_exit_mfe,
+      importWarnings, import_warnings
     } = tradeData;
 
     // Use snake_case version if provided, fallback to camelCase for legacy support
@@ -156,6 +201,28 @@ class Trade {
         cleanExpirationDate = `20${expMatch[1]}-${expMatch[2]}-${expMatch[3]}`;
         console.log("[WARNING] Fixed 2-digit year in expirationDate: \"");
       }
+    }
+
+    // Options must carry strike/expiration/type/underlying (check_options_fields).
+    // Fill gaps from an OCC-formatted symbol when possible, otherwise reject.
+    let finalStrikePrice = strikePrice;
+    let finalOptionType = optionType || null;
+    let finalUnderlyingSymbol = underlyingSymbol;
+    if (String(instrumentType || '').trim().toLowerCase() === 'option') {
+      const occ = parseOccSymbol(symbol);
+      if (occ) {
+        if (finalStrikePrice === undefined || finalStrikePrice === null || finalStrikePrice === '') finalStrikePrice = occ.strikePrice;
+        if (!cleanExpirationDate) cleanExpirationDate = occ.expirationDate;
+        if (!finalOptionType) finalOptionType = occ.optionType;
+        if (!finalUnderlyingSymbol) finalUnderlyingSymbol = occ.underlyingSymbol;
+      }
+      const missing = missingOptionFields({
+        strikePrice: finalStrikePrice,
+        expirationDate: cleanExpirationDate,
+        optionType: finalOptionType,
+        underlyingSymbol: finalUnderlyingSymbol
+      });
+      if (missing.length) throw optionFieldsError(missing);
     }
 
     // Handle case where entryTime is null but tradeDate is provided (e.g., from imports)
@@ -588,6 +655,13 @@ class Trade {
       logger.info("[TP TARGETS] Using");
     }
 
+    const excursion_values = convertExcursionInputs(tradeData, {
+      symbol, side, entry_price: computedEntryPrice, stop_loss: finalStopLoss,
+      quantity: computedQuantity, instrument_type: instrumentType,
+      contract_size: contractSize, point_value: finalPointValue,
+      underlying_asset: finalUnderlyingAsset
+    });
+
     const query = `
       INSERT INTO trades (
         user_id, symbol, trade_date, entry_time, exit_time, entry_price, exit_price,
@@ -600,9 +674,9 @@ class Trade {
         original_currency, exchange_rate, original_entry_price_currency, original_exit_price_currency,
         original_pnl_currency, original_commission_currency, original_fees_currency,
         stop_loss, take_profit, take_profit_targets, r_value, chart_url, broker_connection_id, account_identifier, conid, manual_target_hit_first,
-        post_exit_window_override_minutes, post_exit_mae, post_exit_mfe, broker_trade_id
+        post_exit_window_override_minutes, post_exit_mae, post_exit_mfe, broker_trade_id, import_warnings
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66)
       RETURNING *
     `;
 
@@ -613,11 +687,11 @@ class Trade {
       roundToDbPrecision(computedCommission) || 0, roundToDbPrecision(entryCommission) || 0, roundToDbPrecision(exitCommission) || 0,
       roundToDbPrecision(computedFees) || 0, roundToDbPrecision(pnl), roundToDbPrecision(pnlPercent), notes, isPublic || false,
       broker, finalStrategy, setup, tags || [], JSON.stringify(annotatedExecutions),
-      roundToDbPrecision(mae), roundToDbPrecision(mfe), confidence || 5,
+      roundToDbPrecision(excursion_values.mae ?? mae), roundToDbPrecision(excursion_values.mfe ?? mfe), confidence || 5,
       strategyConfidence, classificationMethod, JSON.stringify(classificationMetadata), manualOverride,
       JSON.stringify(newsData.newsEvents || []), newsData.hasNews || false, newsData.sentiment, newsData.checkedAt,
-      instrumentType || 'stock', roundToDbPrecision(strikePrice), cleanExpirationDate, optionType || null,
-      contractSize || (instrumentType === 'option' ? 100 : null), normalizeUnderlyingSymbol(underlyingSymbol),
+      instrumentType || 'stock', roundToDbPrecision(finalStrikePrice), cleanExpirationDate, finalOptionType,
+      contractSize || (instrumentType === 'option' ? 100 : null), normalizeUnderlyingSymbol(finalUnderlyingSymbol),
       contractMonth || null, contractYear || null, roundToDbPrecision(finalTickSize), roundToDbPrecision(finalPointValue), finalUnderlyingAsset || null,
       importId || null,
       String(finalOriginalCurrency).toUpperCase(), roundToDbPrecision(finalExchangeRate) || 1.0,
@@ -631,8 +705,9 @@ class Trade {
       conid || null,
       manualTargetHitFirst || null,
       finalPostExitWindowOverrideMinutes,
-      roundToDbPrecision(finalPostExitMae),
-      roundToDbPrecision(finalPostExitMfe), broker_trade_id || null
+      roundToDbPrecision(excursion_values.post_exit_mae ?? excursion_values.postExitMae ?? finalPostExitMae),
+      roundToDbPrecision(excursion_values.post_exit_mfe ?? excursion_values.postExitMfe ?? finalPostExitMfe), broker_trade_id || null,
+      serializeImportWarnings(importWarnings ?? import_warnings)
     ];
 
     let createdTrade;
@@ -651,16 +726,16 @@ class Trade {
         side,
         commission: roundToDbPrecision(computedCommission) || 0,
         fees: roundToDbPrecision(computedFees) || 0,
-        strike_price: roundToDbPrecision(strikePrice),
+        strike_price: roundToDbPrecision(finalStrikePrice),
         expiration_date: cleanExpirationDate,
-        option_type: optionType || null,
+        option_type: finalOptionType,
         contract_size: contractSize || (instrumentType === 'option' ? 100 : null),
         contract_month: contractMonth || null,
         contract_year: contractYear || null,
         point_value: roundToDbPrecision(finalPointValue),
         original_currency: String(finalOriginalCurrency).toUpperCase(),
         conid: conid || null,
-        underlying_symbol: normalizeUnderlyingSymbol(underlyingSymbol),
+        underlying_symbol: normalizeUnderlyingSymbol(finalUnderlyingSymbol),
         underlying_asset: finalUnderlyingAsset || null
       });
       if (result.duplicate) return result;
@@ -1241,6 +1316,13 @@ class Trade {
   }
 
   static async update(id, userId, updates, options = {}) {
+    // Accept the canonical API names without emitting duplicate SQL assignments.
+    for (const [field, legacy] of [['post_exit_mae', 'postExitMae'], ['post_exit_mfe', 'postExitMfe']]) {
+      if (updates[field] !== undefined) {
+        updates[legacy] = updates[field];
+        delete updates[field];
+      }
+    }
     // Round all numeric fields to fit database precision (DECIMAL(20,8))
     const numericFields = [
       'entryPrice', 'exitPrice', 'quantity', 'commission', 'entryCommission', 'exitCommission',
@@ -1338,6 +1420,26 @@ class Trade {
       if (expMatch) {
         updates.expirationDate = `20${expMatch[1]}-${expMatch[2]}-${expMatch[3]}`;
         console.log("[WARNING] Fixed 2-digit year in expirationDate update: \"");
+      }
+    }
+
+    // An update that makes (or keeps) the trade an option must leave every
+    // check_options_fields column populated; reject with 400 before the UPDATE.
+    if (instrumentType === 'option') {
+      const merged = (camel, snake) => (updates[camel] !== undefined ? updates[camel] : currentTrade[snake]);
+      const occ = parseOccSymbol(updates.symbol || currentTrade.symbol);
+      const missing = missingOptionFields({
+        strikePrice: merged('strikePrice', 'strike_price') ?? occ?.strikePrice,
+        expirationDate: merged('expirationDate', 'expiration_date') || occ?.expirationDate,
+        optionType: merged('optionType', 'option_type') || occ?.optionType,
+        underlyingSymbol: merged('underlyingSymbol', 'underlying_symbol') || occ?.underlyingSymbol
+      });
+      if (missing.length) throw optionFieldsError(missing);
+      if (occ) {
+        if (merged('strikePrice', 'strike_price') == null || merged('strikePrice', 'strike_price') === '') updates.strikePrice = occ.strikePrice;
+        if (!merged('expirationDate', 'expiration_date')) updates.expirationDate = occ.expirationDate;
+        if (!merged('optionType', 'option_type')) updates.optionType = occ.optionType;
+        if (!merged('underlyingSymbol', 'underlying_symbol')) updates.underlyingSymbol = occ.underlyingSymbol;
       }
     }
 
@@ -1782,6 +1884,18 @@ class Trade {
       console.log("[TRADE UPDATE] takeProfitTargets in updates");
     }
 
+    // Convert after execution aggregation, using the effective updated position.
+    if (updates.excursion_unit !== undefined) {
+      const excursion_trade = { ...currentTrade };
+      for (const [key, value] of Object.entries(updates)) excursion_trade[toSnakeCase(key)] = value;
+      Object.assign(updates, convertExcursionInputs(updates, excursion_trade));
+      delete updates.excursion_unit;
+      // Conversion can produce values with more precision than the database.
+      for (const field of ['mae', 'mfe', 'post_exit_mae', 'post_exit_mfe', 'postExitMae', 'postExitMfe']) {
+        if (updates[field] !== undefined) updates[field] = roundToDbPrecision(updates[field]);
+      }
+    }
+
     // Process all other fields
     Object.entries(updates).forEach(([key, value]) => {
       if (key !== 'id' && key !== 'user_id' && key !== 'created_at') {
@@ -1793,6 +1907,8 @@ class Trade {
         if (key === 'classificationMetadata' || key === 'newsEvents' || key === 'takeProfitTargets') {
           console.log("[TRADE UPDATE] Saving");
           values.push(JSON.stringify(value));
+        } else if (key === 'importWarnings') {
+          values.push(serializeImportWarnings(value));
         } else {
           values.push(value);
         }
@@ -2946,14 +3062,18 @@ class Trade {
       }
       if (!Array.isArray(executions) || executions.length === 0) continue;
 
-      const side = trade.side;
+      const side = String(trade.side || 'long').toLowerCase();
       const entryPrice = parseFloat(trade.entry_price);
       if (isNaN(entryPrice)) continue;
 
-      // Separate exit fills using same logic as recalculateFromFills
-      const exitFills = executions.filter(e =>
-        (side === 'long' && e.action === 'sell') || (side === 'short' && e.action === 'buy')
-      );
+      // Separate exit fills using case-insensitive action/side rules, as
+      // recalculateFromFills does.
+      const exitFills = executions.filter((e) => {
+        const rawAction = String(e?.action || '').trim();
+        const rawSide = String(e?.side || '').trim();
+        const act = (rawAction || rawSide).toLowerCase();
+        return (side === 'long' && act === 'sell') || (side === 'short' && (act === 'buy' || act === 'cover'));
+      });
 
       // Must have at least 2 exit fills to be included
       if (exitFills.length < 2) continue;
@@ -3169,7 +3289,8 @@ const { fxUsd: fxUsdTrade } = require('../utils/tradeFx');
 
     const whereBody = `
         WHERE user_id = $1
-          AND EXTRACT(YEAR FROM trade_date) = $2
+          AND trade_date >= make_date($2::int, 1, 1)
+          AND trade_date < make_date($2::int + 1, 1, 1)
           AND exit_price IS NOT NULL
           AND pnl IS NOT NULL${reportingAccountCondition}${extraFilter}`;
 
@@ -3358,6 +3479,10 @@ const { fxUsd: fxUsdTrade } = require('../utils/tradeFx');
   }
 
   static async getSymbolList(userId) {
+    const cacheKey = `trade_filter_symbols_${userId}`;
+    const cached = memoryCache.get(cacheKey);
+    if (cached) return cached;
+
     const query = `
       SELECT DISTINCT symbol
       FROM trades
@@ -3365,10 +3490,16 @@ const { fxUsd: fxUsdTrade } = require('../utils/tradeFx');
       ORDER BY symbol
     `;
     const result = await db.query(query, [userId]);
-    return result.rows.map(row => row.symbol);
+    const symbols = result.rows.map(row => row.symbol);
+    memoryCache.set(cacheKey, symbols, 60 * 1000);
+    return symbols;
   }
 
   static async getStrategyList(userId) {
+    const cacheKey = `trade_filter_strategies_${userId}`;
+    const cached = memoryCache.get(cacheKey);
+    if (cached) return cached;
+
     // Return each strategy with how many trades use it, most-used first, so
     // dropdowns can surface the strategies the user actually relies on.
     const query = `
@@ -3388,10 +3519,15 @@ const { fxUsd: fxUsdTrade } = require('../utils/tradeFx');
       ORDER BY count DESC, name ASC
     `;
     const result = await db.query(query, [userId]);
+    memoryCache.set(cacheKey, result.rows, 60 * 1000);
     return result.rows;
   }
 
   static async getSetupList(userId) {
+    const cacheKey = `trade_filter_setups_${userId}`;
+    const cached = memoryCache.get(cacheKey);
+    if (cached) return cached;
+
     const query = `
       SELECT setup AS name, COUNT(*)::int AS count
       FROM trades
@@ -3400,10 +3536,15 @@ const { fxUsd: fxUsdTrade } = require('../utils/tradeFx');
       ORDER BY count DESC, setup ASC
     `;
     const result = await db.query(query, [userId]);
+    memoryCache.set(cacheKey, result.rows, 60 * 1000);
     return result.rows;
   }
 
   static async getBrokerList(userId) {
+    const cacheKey = `trade_filter_brokers_${userId}`;
+    const cached = memoryCache.get(cacheKey);
+    if (cached) return cached;
+
     const query = `
       SELECT DISTINCT broker
       FROM trades
@@ -3411,7 +3552,9 @@ const { fxUsd: fxUsdTrade } = require('../utils/tradeFx');
       ORDER BY broker
     `;
     const result = await db.query(query, [userId]);
-    return result.rows.map(row => row.broker);
+    const brokers = result.rows.map(row => row.broker);
+    memoryCache.set(cacheKey, brokers, 60 * 1000);
+    return brokers;
   }
 
   static async getAccountList(userId) {

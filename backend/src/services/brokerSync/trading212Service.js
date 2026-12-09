@@ -36,7 +36,12 @@ class Trading212Service extends OAuthBrokerBase {
     super({
       brokerType: 'trading212',
       displayName: 'Trading 212',
-      logPrefix: 'TRADING212'
+      logPrefix: 'TRADING212',
+      // The public API covers Invest and Stocks ISA accounts, which cannot
+      // short: a sell with no tracked buy is skipped, never stored as a short.
+      allowShort: false,
+      // mapExecutionToFill's orderId is the fill id (fill.id), unique per fill.
+      orderIdIsFillId: true
     });
   }
 
@@ -321,6 +326,10 @@ class Trading212Service extends OAuthBrokerBase {
       brokerResult: fill.walletImpact?.realisedProfitLoss ?? null,
       brokerResultQuantity: quantity
     };
+  }
+
+  executionExtra(fill) {
+    return { currency: fill.currency || null, fx_rate: fill.fxRate ?? null };
   }
 
   toExecutionData(fill, type) {
