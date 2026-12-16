@@ -1042,6 +1042,11 @@
                             </div>
                         </section>
 
+                        <DcaReminderCard
+                            @add-position="showAddHoldingModal = true"
+                            @updated="refreshPortfolioAlertsAfterDcaUpdate"
+                        />
+
                         <section class="card overflow-hidden">
                             <div class="px-4 py-3 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between">
                                 <div>
@@ -1534,6 +1539,7 @@ import StockLogo from "@/components/common/StockLogo.vue";
 import SymbolAutocomplete from "@/components/common/SymbolAutocomplete.vue";
 import IncomeAnalytics from "@/components/investments/IncomeAnalytics.vue";
 import ScreenerStartPanel from "@/components/investments/ScreenerStartPanel.vue";
+import DcaReminderCard from "@/components/investments/DcaReminderCard.vue";
 
 const router = useRouter();
 const route = useRoute();
@@ -1919,6 +1925,7 @@ async function loadPortfolioData({ force = false, periodOnly = false, preserveTa
         ]);
     } else {
         const optionalRequests = Promise.allSettled([
+            investmentsStore.fetchDcaReminder(),
             performanceRequest,
             investmentsStore.fetchPortfolioRebalance(params),
             investmentsStore.fetchPortfolioAlerts(params),
@@ -2342,6 +2349,14 @@ function setPortfolioPeriod(period) {
         loadPortfolioData({ periodOnly: true });
         loadAccountComparison();
     }, 200);
+}
+
+async function refreshPortfolioAlertsAfterDcaUpdate() {
+    try {
+        await investmentsStore.fetchPortfolioAlerts(buildPortfolioParams());
+    } catch (error) {
+        console.warn("Failed to refresh portfolio alerts after DCA update:", error);
+    }
 }
 
 async function savePortfolioSettings() {

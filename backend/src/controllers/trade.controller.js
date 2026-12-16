@@ -3159,8 +3159,19 @@ const tradeController = {
   async getImportStatus(req, res, next) {
     try {
       const query = `
-        SELECT * FROM import_logs
-        WHERE id = $1 AND user_id = $2
+        SELECT current_import.*,
+          CASE WHEN current_import.status = 'completed' AND current_import.trades_imported > 0 THEN
+            current_import.id = (
+              SELECT first_import.id FROM import_logs first_import
+              WHERE first_import.user_id = current_import.user_id
+                AND first_import.status = 'completed' AND first_import.trades_imported > 0
+              ORDER BY first_import.completed_at ASC NULLS LAST, first_import.created_at ASC, first_import.id ASC
+              LIMIT 1
+            )
+            ELSE false
+          END AS is_first_successful_import
+        FROM import_logs current_import
+        WHERE current_import.id = $1 AND current_import.user_id = $2
       `;
 
       const result = await db.query(query, [req.params.importId, req.user.id]);
@@ -3889,6 +3900,12 @@ const tradeController = {
       }
 
       filters = await restrictFiltersToTier(req.user.id, filters);
+      // Onboarding needs a fresh snapshot of real trades even while the normal
+      // dashboard cache is still being invalidated after an import.
+      if (req.query.excludeSample === 'true') {
+        const analytics = await TradeQueries.getAnalytics(req.user.id, { ...filters, excludeSample: true });
+        return res.json(await withPerformanceScore(req, analytics));
+      }
       const cacheKey = TradeQueries.cacheKey(req.user.id, filters)+(req.accountFxKey?':account_reporting_v1:'+req.accountFxKey:'');
 
       const cached = cache.get(cacheKey);

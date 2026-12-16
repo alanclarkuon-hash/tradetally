@@ -85,6 +85,14 @@ class User {
     return result.rows[0];
   }
 
+  static async findByIdWithPasswordHash(id) {
+    const result = await db.query(
+      'SELECT id, email, password_hash FROM users WHERE id = $1 AND is_active = true',
+      [id]
+    );
+    return result.rows[0];
+  }
+
   static async findByEmail(email) {
     const query = `
       SELECT id, email, username, password_hash, full_name, avatar_url, role, is_verified, admin_approved, is_active, timezone,
@@ -404,7 +412,7 @@ class User {
     return result.rows[0];
   }
 
-  static async updatePassword(userId, hashedPassword) {
+  static async updatePassword(userId, hashedPassword, client = db) {
     // Resetting the password proves email ownership, so it also clears any
     // active lockout and the failed-attempt counter.
     const query = `
@@ -417,7 +425,7 @@ class User {
       RETURNING *
     `;
 
-    const result = await db.query(query, [hashedPassword, userId]);
+    const result = await client.query(query, [hashedPassword, userId]);
     return result.rows[0];
   }
 

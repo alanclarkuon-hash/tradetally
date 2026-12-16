@@ -22,6 +22,7 @@ beforeEach(() => {
   state.store = reactive({
     searchHistory: [], portfolioLoading: true, portfolioPositions: [], portfolioOverview: null,
     portfolioPerformance: null, portfolioRebalance: null, portfolioAlertSummary: null,
+    fetchDcaReminder: vi.fn().mockResolvedValue(null),
     fetchPortfolioPreferences: vi.fn().mockResolvedValue({}), fetchSearchHistory: vi.fn().mockResolvedValue([]),
     fetchPortfolioOverview: vi.fn(async () => { state.store.portfolioOverview = { totalValue: 100, allocationBySector: [], allocationByAssetType: [] } }),
     fetchPortfolioPositions: vi.fn(async () => { state.store.portfolioPositions = [{ symbol: 'MSFT', currentValue: 100, currentPrice: 100 }]; return state.store.portfolioPositions }),
