@@ -4,7 +4,7 @@ const { applyCategoryOverride } = require('../services/categoryOverrides');
 // Equity and crypto tickers are separate identities, even when text matches.
 // Analytics reads cached metadata only; viewing a report must not call providers.
 async function getSectorCategory(trade, companyCategory) {
-  if (trade.instrument_type !== 'crypto') return companyCategory;
+  if (trade.instrument_type !== 'crypto') return companyCategory?.finnhub_industry ? companyCategory : { ...companyCategory, finnhub_industry: ['SPY', 'QQQ'].includes(trade.symbol.toUpperCase()) ? 'Index ETFs' : 'Unclassified' };
   const metadata = applyCategoryOverride(trade.symbol, 'crypto',
     await cryptoCategories.getCachedCategories(trade.symbol));
   return { finnhub_industry: metadata?.primaryCategory
@@ -28,7 +28,7 @@ async function buildSectorPredicate(userId, sectors, values) {
   const companySectors = sectors.filter(s => !s.startsWith('Crypto · '));
   if (companySectors.length) {
     const placeholders = companySectors.map(s => {values.push(s);return `$${values.length}`;});
-    clauses.push(`(t.instrument_type IS DISTINCT FROM 'crypto' AND EXISTS (SELECT 1 FROM symbol_categories sc WHERE sc.symbol = t.symbol AND sc.finnhub_industry IN (${placeholders.join(',')})))`);
+    clauses.push(`(t.instrument_type IS DISTINCT FROM 'crypto' AND (EXISTS (SELECT 1 FROM symbol_categories sc WHERE sc.symbol = t.symbol AND sc.finnhub_industry IN (${placeholders.join(',')})) OR (NOT EXISTS (SELECT 1 FROM symbol_categories sc WHERE sc.symbol=t.symbol AND NULLIF(sc.finnhub_industry,'') IS NOT NULL) AND (CASE WHEN UPPER(t.symbol) IN ('SPY','QQQ') THEN 'Index ETFs' ELSE 'Unclassified' END) IN (${placeholders.join(',')}))))`);
   }
   if (sectors.some(s => s.startsWith('Crypto · '))) {
     const db = require('../config/database');

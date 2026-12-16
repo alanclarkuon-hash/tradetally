@@ -19,7 +19,7 @@ function precisionUnit(value) {
   const fraction = String(value).split('.')[1] || '';
   return 10n ** BigInt(SCALE - fraction.length);
 }
-const ALIASES = {XXBT:'BTC',XBT:'BTC',XETH:'ETH',XXDG:'DOGE',XDG:'DOGE',XLTC:'LTC',XXRP:'XRP',XXLM:'XLM',
+const ALIASES = {NANO:'XNO',XXBT:'BTC',XBT:'BTC',XETH:'ETH',XXDG:'DOGE',XDG:'DOGE',XLTC:'LTC',XXRP:'XRP',XXLM:'XLM',
   ZGBP:'GBP',ZUSD:'USD',ZEUR:'EUR',ZCAD:'CAD',ZJPY:'JPY',ZAUD:'AUD',ZCHF:'CHF'};
 function nativeWalletCode(asset) {
   // BalanceEx and Ledgers can use different aliases for the same wallet.

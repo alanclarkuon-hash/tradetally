@@ -18,6 +18,8 @@
     </div>
 
     <PlanningTagLibrary/>
+    <PlaybookStarter v-if="!loading" @use="useDraft" />
+
     <div v-if="loading && playbooks.length === 0" class="card">
       <div class="card-body py-12 text-center text-gray-500 dark:text-gray-400">
         Loading profiles...
@@ -209,7 +211,7 @@
             </div>
           </div>
 
-          <form @submit.prevent="savePlaybook" class="space-y-6">
+          <form ref="editor" @submit.prevent="savePlaybook" class="space-y-6">
             <div class="grid gap-4 md:grid-cols-2">
               <div class="md:col-span-2">
                 <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Name</label>
@@ -428,7 +430,8 @@
 
 <script setup>
 import PlanningTagLibrary from "@/components/planning/PlanningTagLibrary.vue"
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import PlaybookStarter from '@/components/onboarding/PlaybookStarter.vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import api from '@/services/api'
 import { useGlobalAccountFilter } from '@/composables/useGlobalAccountFilter'
 import { useNotification } from '@/composables/useNotification'
@@ -586,6 +589,18 @@ const playbookAnalyticsMap = computed(() => {
     return map
   }, {})
 })
+
+const editor = ref(null)
+async function useDraft(draft) {
+  resetForm()
+  form.name = draft.name
+  form.description = draft.description
+  form.timeframe = draft.timeframe
+  form.requireStopLoss = draft.requireStopLoss
+  form.checklistItems = draft.rules.map(label => ({ ...createChecklistItem(), label, isRequired: true }))
+  await nextTick()
+  editor.value?.querySelector('input')?.focus()
+}
 
 function resetForm() {
   selectedPlaybookId.value = null
