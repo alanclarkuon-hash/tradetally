@@ -85,20 +85,18 @@ test('transport and Kraken failures never expose secrets and always release the 
 });
 
 test('history fixes the end date and includes every page, fees and ledger identities',async()=>{
-  const spy=jest.spyOn(service,'read').mockResolvedValueOnce({count:3,ledger:{a:{time:1,fee:'0.01'},b:{time:2}}})
+  const spy=jest.spyOn(service,'read').mockResolvedValueOnce({count:3,ledger:{a:{time:1,fee:'0.01'},b:{time:2}},cursor:{next:'next-page'}})
     .mockResolvedValueOnce({count:3,ledger:{c:{time:3,type:'staking'}}});
   expect(await service.history(connection,'/0/private/Ledgers','ledger',100)).toEqual({a:{time:1,fee:'0.01'},b:{time:2},c:{time:3,type:'staking'}});
-  expect(spy.mock.calls[1][2]).toMatchObject({start:'0',end:'100',ofs:'2',type:'all'});
+  expect(spy.mock.calls[1][2]).toMatchObject({start:'0',end:'100',cursor:'next-page',with_cursor:'true',type:'all'});
 });
 
-test('repeating, changing or truncated pages fail rather than silently omitting history',async()=>{
+test('repeating identities and broken continuation pages fail rather than omitting history',async()=>{
   const spy=jest.spyOn(service,'read');
-  spy.mockResolvedValue({count:2,ledger:{a:{time:1}}});
+  spy.mockResolvedValue({ledger:{a:{time:1}},cursor:{next:'next-page'}});
   await expect(service.history(connection,'/0/private/Ledgers','ledger',100)).rejects.toThrow('repeated');
-  spy.mockResolvedValueOnce({count:2,ledger:{a:{time:1}}}).mockResolvedValueOnce({count:3,ledger:{b:{time:2}}});
-  await expect(service.history(connection,'/0/private/Ledgers','ledger',100)).rejects.toThrow('changed');
-  spy.mockResolvedValueOnce({count:2,ledger:{a:{time:1}}}).mockResolvedValueOnce({count:2,ledger:{}});
-  await expect(service.history(connection,'/0/private/Ledgers','ledger',100)).rejects.toThrow('ended');
+  spy.mockResolvedValueOnce({ledger:{a:{time:1}},cursor:{next:'next-page'}}).mockResolvedValueOnce({ledger:{},cursor:{next:'another-page'}});
+  await expect(service.history(connection,'/0/private/Ledgers','ledger',100)).rejects.toThrow('empty');
 });
 
 test('incremental history includes the requested overlap and merges only unchanged identities',async()=>{

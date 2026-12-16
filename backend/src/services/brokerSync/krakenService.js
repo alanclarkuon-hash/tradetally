@@ -128,29 +128,40 @@ class KrakenService {
 
   async history(connection, path, field, end, start = 0) {
     const entries = new Map();
-    let expectedCount;
-    for (let page = 0, offset = 0; page < 10000; page++) {
-      // A fixed end prevents new activity shifting offset pages during a sync.
-      const data = await this.read(connection, path, { type: 'all', start: String(start), end: String(end), ofs: String(offset),
+    const cursors = new Set();
+    let cursor;
+    for (let page = 0; page < 10000; page++) {
+      // Keep the time window fixed and follow the provider's continuation token.
+      // Kraken's count is no longer a total and can change on the final page.
+      const data = await this.read(connection, path, { type: 'all', start: String(start), end: String(end), with_cursor: 'true',
+        ...(cursor === undefined ? {} : { cursor }),
         ...(field === 'trades' ? { consolidate_taker: 'false', ledgers: 'true', limit: '50' } : {}) });
-      if (!data[field] || typeof data[field] !== 'object' || Array.isArray(data[field]) ||
-          !Number.isSafeInteger(Number(data.count)) || Number(data.count) < 0 || data.count === null) {
+      if (!data?.[field] || typeof data[field] !== 'object' || Array.isArray(data[field])) {
         throw new Error('Kraken returned incomplete history pagination.');
       }
-      if (expectedCount === undefined) expectedCount = Number(data.count);
-      if (Number(data.count) !== expectedCount) throw new Error('Kraken history changed during download. Retry the sync.');
+      if (data.cursor != null && (typeof data.cursor !== 'object' || Array.isArray(data.cursor))) {
+        throw new Error('Kraken returned an invalid history cursor.');
+      }
+      const next = data.cursor?.next;
+      if (next != null && (typeof next !== 'string' || !next.trim())) {
+        throw new Error('Kraken returned an invalid history cursor.');
+      }
       const rows = Object.entries(data[field]);
       for (const [id, row] of rows) {
-        if (!row || !Number.isFinite(Number(row.time))) throw new Error('Kraken returned an invalid history row.');
+        if (!row || typeof row !== 'object' || Array.isArray(row) || row.time == null || !Number.isFinite(Number(row.time))) {
+          throw new Error('Kraken returned an invalid history row.');
+        }
         if (entries.has(id)) {
           if (!isDeepStrictEqual(entries.get(id), row)) throw new Error('Kraken returned conflicting history identities.');
           throw new Error('Kraken history pagination repeated a row. Retry the sync.');
         }
         entries.set(id, row);
       }
-      offset += rows.length;
-      if (offset === expectedCount) return Object.fromEntries(entries);
-      if (rows.length === 0 || offset > expectedCount) throw new Error('Kraken history ended before all rows were retrieved.');
+      if (next == null) return Object.fromEntries(entries);
+      if (!rows.length) throw new Error('Kraken returned an empty history page with a continuation cursor.');
+      if (cursors.has(next)) throw new Error('Kraken history pagination repeated a cursor. Retry the sync.');
+      cursors.add(next);
+      cursor = next;
     }
     throw new Error('Kraken history exceeded the maximum supported pages.');
   }
