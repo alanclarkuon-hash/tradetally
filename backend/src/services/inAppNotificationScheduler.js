@@ -89,17 +89,34 @@ async function scan(kind) {
 }
 
 async function syncHealth() {
-  // Scheduled attempts since the last clean result form one incident. A
-  // successful manual sync can close it. Confirmation polling is independent.
+  // Completed activity imports can retain price/chart coverage warnings. They
+  // recover an older transport/import incident only when no rows, windows or
+  // reconciliation remain incomplete. Broker Sync still displays the warnings.
+  // Manual activity syncs can recover incidents; confirmation polling cannot.
   const { rows } = await db.query(`
-    SELECT c.id,c.user_id,c.broker_type,c.connection_status,ok.completed_at AS healthy,
+    SELECT c.id,c.user_id,c.broker_type,c.connection_status,ok.completed_at AS healthy,ok.outcome AS healthy_outcome,
       failures.first_id, failures.total, incident.event_key
     FROM broker_connections c
     LEFT JOIN LATERAL (
-      SELECT completed_at FROM broker_sync_logs l WHERE l.connection_id=c.id
+      SELECT completed_at, coalesce(l.sync_details->>'outcome','success') AS outcome
+      FROM broker_sync_logs l WHERE l.connection_id=c.id
+        AND c.connection_status='active'
         AND l.status='completed' AND coalesce(l.trades_failed,0)=0
         AND l.sync_type <> 'ibkr_confirmation' AND completed_at IS NOT NULL
-        AND coalesce(l.sync_details->>'outcome','success')='success'
+        AND coalesce(l.sync_details->>'outcome','success') IN ('success','warning')
+        AND coalesce(l.sync_details->>'latest_window_retrieved','true')='true'
+        AND coalesce(l.sync_details->>'manual_review_count','0')='0'
+        AND coalesce(l.sync_details->>'pending_reconciliation_count','0')='0'
+        AND coalesce(l.sync_details->>'reconciliation_required','false')='false'
+        AND (l.sync_details->'retryable_window' IS NULL OR l.sync_details->'retryable_window'='null'::jsonb)
+        AND coalesce(c.broker_metadata->>'import_pending_review','false')='false'
+        AND NOT EXISTS (
+          SELECT 1 FROM jsonb_array_elements(CASE
+            WHEN jsonb_typeof(l.sync_details->'warning_details')='array' THEN l.sync_details->'warning_details'
+            ELSE '[]'::jsonb END) warning
+          WHERE warning->>'code' IN ('IMPORT_ROWS_SKIPPED','NONEMPTY_REPORT_NOT_IMPORTED',
+            'IBKR_BACKFILL_RETRY_PENDING','IBKR_BACKFILL_RETRY_EXHAUSTED')
+        )
       ORDER BY completed_at DESC LIMIT 1
     ) ok ON true
     LEFT JOIN LATERAL (
@@ -113,11 +130,19 @@ async function syncHealth() {
   `);
   for (const row of rows) {
     const key = row.id + ':' + row.first_id;
-    if (row.event_key && row.event_key !== key && row.healthy) {
-      await events.resolve(row.user_id, 'sync_failed', row.event_key);
-      await events.send(row.user_id, 'sync_recovered', row.event_key, `Your ${row.broker_type} sync succeeded again. Review the latest sync.`);
+    const replacedIncident = row.event_key && row.event_key !== key && row.healthy;
+    if (replacedIncident) {
+      const resolved = await events.resolve(row.user_id, 'sync_failed', row.event_key);
+      if (resolved) {
+        const message = row.healthy_outcome === 'warning'
+          ? `Your ${row.broker_type} sync completed with warnings. Review the latest sync.`
+          : `Your ${row.broker_type} sync succeeded again. Review the latest sync.`;
+        await events.send(row.user_id, 'sync_recovered', row.event_key, message);
+      }
     }
-    if (row.total >= 2 && !row.event_key && !['expired','revoked'].includes(row.connection_status)) {
+    // A recovered old incident must not postpone a newer genuine failure alert
+    // until the next five-minute scan. Delivery is deduplicated by event key.
+    if (row.total >= 2 && (!row.event_key || replacedIncident) && !['expired','revoked'].includes(row.connection_status)) {
       await events.send(row.user_id, 'sync_failed', key, `Two automatic ${row.broker_type} syncs failed. Your journal may be missing trades. Check Broker Sync.`);
     }
   }
