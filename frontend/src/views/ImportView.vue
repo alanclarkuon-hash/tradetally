@@ -1248,6 +1248,7 @@
       :manual-review-items="importResultsData.manualReviewItems"
       :achievements="importResultsData.achievements"
       :import-insight="importResultsData.insight"
+      :show-onboarding-review="importResultsData.showOnboardingReview === true"
       :selected-broker="selectedBroker"
       :file-name="selectedFile?.name || ''"
       :user-email="authStore.user?.email || ''"
@@ -2854,8 +2855,9 @@ function openImportManualReview() {
 }
 
 async function handleImportResultsViewAnalytics() {
+  const showOnboardingReview = importResultsData.value.showOnboardingReview === true
   handleImportResultsClose()
-  await router.push({ name: 'metrics' })
+  await router.push({ name: showOnboardingReview ? 'dashboard' : 'metrics' })
 }
 
 async function handleImportResultsViewTrades() {
@@ -3513,6 +3515,8 @@ function pollImportStatus(importId) {
             failedTrades,
             manualReviewItems: manualReviewItemsForImport,
             achievements: [],
+            showOnboardingReview: tradesImported > 0 && importLog?.is_first_successful_import === true &&
+              authStore.onboardingStep <= 2,
             insight: null
           }
           showImportResultsModal.value = true

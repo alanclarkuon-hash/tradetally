@@ -895,7 +895,7 @@ router.delete('/:id/import-warnings', flexibleAuth, requireApiScope('trades:writ
  *         description: Trade not found
  */
 router.post('/:id/fills', flexibleAuth, requireApiScope('trades:write'), validate(schemas.addFill), tradeController.addFill);
-router.use('/:id/exit-matching', require('./exitMatching.routes'));
+router.use('/', require('./exitMatching.routes'));
 
 router.post('/:id/split', authenticate, tradeController.splitTrade);
 router.post('/:id/attachments', authenticate, upload.single('file'), tradeController.uploadAttachment);

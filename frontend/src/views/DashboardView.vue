@@ -6,8 +6,18 @@
       <RouterLink to="/dashboard/portfolio" class="pb-3 text-gray-500 dark:text-gray-400">Portfolio</RouterLink>
       <RouterLink to="/dashboard/planning" class="pb-3 text-gray-500 dark:text-gray-400">Planning</RouterLink>
     </nav>
+    <!-- Date range has its own header control, so the bar adds it as a lead
+         chip and the advanced filters skip dates -->
+    <StickyFilterBar
+      :filters="stickyBarFilters"
+      :anchor="dashboardHeaderRef"
+      :extra-chips="stickyBarRangeChips"
+      :include-dates="false"
+      @open="showFiltersModal = true"
+    />
+
     <!-- Header with Filters -->
-    <div class="mb-8">
+    <div ref="dashboardHeaderRef" class="mb-8">
       <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 class="heading-page">Dashboard</h1>
@@ -163,9 +173,21 @@
     <!-- Year Wrapped Banner -->
     <YearWrappedBanner />
 
+    <!-- First real-trade review can resume after the import step. -->
+    <OnboardingCard
+      v-if="showFirstAnalyticsGuide"
+      :next-step="3"
+      title="Your trades are in"
+      description="Start with what your closed trades tell you, then continue the tour."
+      cta-label="Next: Trading Journal"
+      cta-route="diary"
+    >
+      <FirstAnalyticsGuide :summary="firstAnalyticsData?.summary" :r-mode="dashboardRMode" @highlight="firstAnalyticsTarget = $event" />
+    </OnboardingCard>
+
     <!-- Guided onboarding: step 1 of tour -->
     <OnboardingCard
-      v-if="authStore.onboardingStep === 0 || authStore.onboardingStep === 1"
+      v-else-if="authStore.onboardingStep === 0 || authStore.onboardingStep === 1"
       :step="1"
       :total-steps="5"
       :next-step="2"
@@ -441,7 +463,7 @@
         <template #item="{ element }">
           <div
             class="relative"
-            :class="{ 'opacity-50': isCustomizing && !element.visible, 'hidden': getSectionDefinition(element.id)?.location === 'rail' || (!element.visible && !isCustomizing) }"
+            :class="{ 'opacity-50': isCustomizing && !element.visible, 'hidden': getSectionDefinition(element.id)?.location === 'rail' || (!element.visible && !isCustomizing && !(element.id === 'hero-metrics' && firstAnalyticsTarget)) }"
           >
             <!-- Customize-mode header: drag handle, title, visibility toggle -->
             <div
@@ -492,10 +514,10 @@
             >
               Replaced by {{ legacyReplacementHint(element.id) }} — enable only if you want both.
             </div>
-            <template v-if="element.visible">
+            <template v-if="element.visible || (element.id === 'hero-metrics' && firstAnalyticsTarget)">
             <!-- Hero Metrics Ribbon -->
             <template v-if="element.id === 'hero-metrics'">
-              <HeroMetricsRibbon :analytics="analytics" :range-label="heroRangeLabel" />
+              <HeroMetricsRibbon :analytics="firstAnalyticsTarget ? firstAnalyticsData || emptyTourAnalytics : analytics" :range-label="firstAnalyticsTarget ? 'All time · Your trades' : heroRangeLabel" :spotlight="firstAnalyticsTarget" />
             </template>
 
             <!-- AI Insight of the Day -->
@@ -1589,7 +1611,7 @@
           class="lg:w-80 xl:w-96 shrink-0"
         >
           <div
-            class="space-y-6 lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto lg:pr-1"
+            class="space-y-6 lg:sticky lg:top-16 lg:max-h-[calc(100vh-5rem)] lg:overflow-y-auto lg:pr-1"
           >
             <!-- Customize header on the rail — only visible in customize mode.
                  No drag handle (the rail isn't reorderable), just a title and
@@ -1687,6 +1709,7 @@
 import CurrencyCard from '@/components/common/CurrencyCard.vue'
 import CurrencyToggle from '@/components/common/CurrencyToggle.vue'
 import {useCardCurrency} from '@/composables/useCardCurrency'
+import {useCardCurrencyPreference} from '@/composables/useCardCurrencyPreference'
 import { resolveDatePreset, dashboardDateRangeOptions } from '@/utils/datePresets'
 import { storeToRefs } from 'pinia'
 import { useDashboardDateFilterStore } from '@/stores/dashboardDateFilter'
@@ -1698,6 +1721,8 @@ import { ref, onMounted, nextTick, watch, computed, onUnmounted, defineAsyncComp
 import { useAuthStore } from '@/stores/auth'
 import { useProAccess } from '@/composables/useProAccess'
 import { isProTradeFilterKey } from '@/utils/proTradeFilters'
+import { formatDateRange } from '@/utils/filterSummary'
+import StickyFilterBar from '@/components/common/StickyFilterBar.vue'
 import ProUpgradePrompt from '@/components/ProUpgradePrompt.vue'
 import { useRouter } from 'vue-router'
 import { format } from 'date-fns'
@@ -1714,6 +1739,7 @@ import { mdiCheckCircle } from '@mdi/js'
 import { getRefreshInterval, shouldRefreshPrices, getMarketStatus } from '@/utils/marketHours'
 import YearWrappedBanner from '@/components/yearWrapped/YearWrappedBanner.vue'
 import OnboardingCard from '@/components/onboarding/OnboardingCard.vue'
+import FirstAnalyticsGuide from '@/components/onboarding/FirstAnalyticsGuide.vue'
 import StockLogo from '@/components/common/StockLogo.vue'
 // Below-the-fold dashboard sections and modal-only panels are lazy-loaded so
 // their code (and deps like the news/earnings and chart helpers) drops out of
@@ -1765,6 +1791,8 @@ import { plan_bar, range_bar } from '@/utils/positionRangeBars'
 import draggable from 'vuedraggable'
 
 const authStore = useAuthStore()
+const heroCardCurrency = useCardCurrencyPreference(authStore, 'hero-metrics')
+const dashboardRMode = computed(() => heroCardCurrency.value === 'R')
 const { isProUser, showProLock } = useProAccess()
 const { formatTime: formatTimeTz } = useUserTimezone()
 const { hideAmounts } = useDashboardPrivacy()
@@ -2066,6 +2094,26 @@ const showTimeRangeDropdown = ref(false)
 
 const timeRangeOptions = dashboardDateRangeOptions
 
+// Sticky filter bar: the advanced spec minus the keys the header owns
+// (dates, accounts); the bar adds the global account itself
+const dashboardHeaderRef = ref(null)
+const stickyBarFilters = computed(() => {
+  const spec = {}
+  for (const [k, v] of Object.entries(appliedFilters.value || {})) {
+    if (ADVANCED_FILTER_IGNORE_KEYS.has(k)) continue
+    spec[k] = v
+  }
+  return spec
+})
+const stickyBarRangeChips = computed(() => {
+  const range = filters.value.timeRange
+  if (!range || range === 'all') return []
+  if (range === 'custom') {
+    return [formatDateRange(filters.value.startDate, filters.value.endDate) || 'Custom range']
+  }
+  return [getSelectedTimeRangeText()]
+})
+
 function getSelectedTimeRangeText() {
   const option = timeRangeOptions.find(o => o.value === filters.value.timeRange)
   return option ? option.label : 'All Time'
@@ -2281,6 +2329,24 @@ const removingSampleData = ref(false)
 const loadingSampleData = ref(false)
 const sampleDataError = ref('')
 const isDemoAccount = computed(() => String(authStore.user?.email || '').toLowerCase() === 'demo@example.com')
+const firstAnalyticsTarget = ref(null)
+const firstAnalyticsData = ref(null)
+const emptyTourAnalytics = { summary: {}, dailyPnL: [] }
+const showFirstAnalyticsGuide = computed(() => !isDemoAccount.value && onboardingStatus.value?.has_imported === true && (
+  authStore.onboardingStep <= 2
+))
+watch(showFirstAnalyticsGuide, async (show, _previous, onCleanup) => {
+  firstAnalyticsData.value = null
+  if (!show) return
+  let active = true
+  onCleanup(() => { active = false })
+  try {
+    const { data } = await api.get('/trades/analytics?excludeSample=true')
+    if (active) firstAnalyticsData.value = data?.summary ? data : null
+  } catch {
+    // Leave the guide in its educational state when analytics are unavailable.
+  }
+})
 const billingAvailable = ref(false)
 const subscription = ref(null)
 const trialBannerDismissed = ref(false)
