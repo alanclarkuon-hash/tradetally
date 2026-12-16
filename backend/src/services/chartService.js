@@ -225,16 +225,17 @@ class ChartService {
     const entryTime = new Date(entryDate);
     const exitTime = exitDate ? new Date(exitDate) : new Date();
 
-    // Calculate days from entry to exit (minimum 1 day, add padding)
-    const durationMs = exitTime - entryTime;
-    const durationDays = Math.max(1, Math.ceil(durationMs / (24 * 60 * 60 * 1000)));
-    // Add padding: 2 days before entry, 2 days after exit (or up to today)
-    const days = durationDays + 4;
+    // market_chart?days=N always ends at the current time, so it only covered
+    // trades from the last few days. Ask for the trade's own window instead:
+    // 2 days before entry to 2 days after exit, never past now.
+    const paddingMs = 2 * 24 * 60 * 60 * 1000;
+    const fromSeconds = Math.floor((entryTime.getTime() - paddingMs) / 1000);
+    const toSeconds = Math.floor(Math.min(Date.now(), exitTime.getTime() + paddingMs) / 1000);
 
-    console.log(`[CRYPTO-CHART] Fetching CoinGecko chart for ${symbolUpper} (${coinGeckoId}), ${days} days`);
+    console.log("[CRYPTO-CHART] Fetching requested crypto chart window");
 
-    const response = await require('./coinGeckoClient').get(`/coins/${coinGeckoId}/market_chart`,
-      { params: { vs_currency: 'usd', days }, ttl: 86400000 });
+    const response = await require('./coinGeckoClient').get(`/coins/${coinGeckoId}/market_chart/range`,
+      { params: { vs_currency: 'usd', from: fromSeconds, to: toSeconds }, ttl: 86400000 });
 
     const prices = response.data.prices || [];
     const candles = prices.map(([timestamp, price]) => ({

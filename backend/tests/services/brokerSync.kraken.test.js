@@ -64,6 +64,12 @@ test('signs read POSTs, persists nonces under a lock, and forbids mutation endpo
   }
   expect(axios.post).toHaveBeenCalledTimes(1);
 });
+test('maps Kraken native asset aliases including Nano', () => {
+  const {assetCode}=require('../../src/services/brokerSync/krakenReconcile');
+  expect(assetCode('XBT')).toBe('BTC');
+  expect(assetCode('XDG')).toBe('DOGE');
+  expect(assetCode('NANO')).toBe('XNO');
+});
 
 test('API permissions exclude all mutation capabilities and restricted history',()=>{
   expect(service.keyInfo(info).accountId).toHaveLength(64);

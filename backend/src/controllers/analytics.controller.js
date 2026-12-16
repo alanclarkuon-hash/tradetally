@@ -2841,6 +2841,7 @@ const analyticsController = {
           // Convert to array with calculated metrics
           sectorData = Array.from(sectorMap.values()).map(sector => ({
             ...sector,
+            symbols: sector.symbols.map(row => row.symbol),
             win_rate: sector.total_trades > 0 ? ((sector.winning_trades / sector.total_trades) * 100).toFixed(1) : 0,
             avg_pnl: sector.total_trades > 0 ? (sector.total_pnl / sector.total_trades).toFixed(2) : 0
           })).sort((a, b) => b.total_pnl - a.total_pnl);
@@ -3122,7 +3123,7 @@ const analyticsController = {
       `;
 
       const result = await db.query(query);
-      const sectors = new Set(result.rows.map(row => row.finnhub_industry));
+      const sectors = new Set([...result.rows.map(row => row.finnhub_industry), 'Index ETFs', 'Unclassified']);
       const cryptoTrades = await db.query("SELECT DISTINCT symbol, instrument_type FROM trades WHERE user_id=$1 AND instrument_type='crypto'", [req.user.id]);
       for (const trade of cryptoTrades.rows) sectors.add((await getSectorCategory(trade, null)).finnhub_industry);
       cache.set(cacheKey, [...sectors], 5 * 60 * 1000);
@@ -3673,6 +3674,7 @@ const analyticsController = {
              AVG(${fxUsd('entry_price', '')})::numeric AS avg_entry,
              COALESCE(MIN(side), 'long') AS side,
              MIN(entry_time) AS opened_at,
+             BOOL_OR(LOWER(strategy) IN ('swing_trading', 'swing', 'position_trading')) AS planned_multi_day,
              COUNT(*)::integer AS legs,
              COUNT(*) FILTER (WHERE stop_loss IS NULL)::integer AS legs_without_stop,
              SUM(ABS(quantity) * ${fxUsd('entry_price', '')} * CASE
@@ -3998,9 +4000,10 @@ const analyticsController = {
     if (!positions.length) return insights;
     const HOUR_MS = 60 * 60 * 1000;
     const durationLabel = hours => {
-      if (hours < 1) return `${Math.max(1, Math.round(hours * 60))} minutes`;
-      if (hours < 48) return `${Math.round(hours)} hours`;
-      return `${Math.round(hours / 24)} days`;
+      const [value, unit] = hours < 1 ? [hours * 60, 'minute']
+        : hours < 48 ? [hours, 'hour'] : [hours / 24, 'day'];
+      const count = Math.max(1, Math.round(value));
+      return `${count} ${unit}${count === 1 ? '' : 's'}`;
     };
 
     // Held well past the trader's own norm: for a day trader anything carried
@@ -4009,7 +4012,7 @@ const analyticsController = {
       const thresholdHours = medianHoldHours < 24 ? 24 : medianHoldHours * 3;
       const aged = positions
         .map(pos => ({ pos, ageHours: pos.opened_at ? (now - new Date(pos.opened_at).getTime()) / HOUR_MS : 0 }))
-        .filter(({ ageHours }) => ageHours >= thresholdHours)
+        .filter(({ pos, ageHours }) => !pos.planned_multi_day && ageHours >= thresholdHours)
         .sort((a, b) => b.ageHours - a.ageHours)
         .slice(0, 2);
       for (const { pos, ageHours } of aged) {

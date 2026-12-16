@@ -12,6 +12,6 @@ test('sector options include user crypto themes alongside equity industries',asy
  getSectorCategory.mockResolvedValue({finnhub_industry:'Crypto · Layer 1 (L1)'});
  const res={json:jest.fn()},next=jest.fn();
  await controller.getAvailableSectors({user:{id:'test-user'}},res,next);
- expect(next).not.toHaveBeenCalled();expect(res.json).toHaveBeenCalledWith({sectors:['Crypto · Layer 1 (L1)','Software']});
+ expect(next).not.toHaveBeenCalled();expect(res.json).toHaveBeenCalledWith({sectors:['Crypto · Layer 1 (L1)','Index ETFs','Software','Unclassified']});
  expect(db.query.mock.calls[1][1]).toEqual(['test-user']);
 });

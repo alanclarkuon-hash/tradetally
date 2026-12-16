@@ -1,3 +1,4 @@
+jest.mock('../../src/services/nseDirectory', () => ({ search: jest.fn().mockResolvedValue([]) }));
 const mockDb = {
   query: jest.fn()
 };
@@ -55,6 +56,21 @@ describe('symbols controller', () => {
     const res=createRes();
     await symbolsController.getSymbolMetadata({query:{symbols:'SUI',asset_type:'stock'}},res,jest.fn());
     expect(res.json).toHaveBeenCalledWith({metadata:{SUI:expect.objectContaining({companyName:'Sun Communities',logo:'https://stock.example/sui.png'})}});
+  });
+
+  test('keeps US and NSE listings distinct and enriches traded NSE symbols', async () => {
+    const listing = { symbol: 'TCS.NS', exchange: 'NSE', company_name: 'Tata Consultancy Services' };
+    require('../../src/services/nseDirectory').search.mockResolvedValueOnce([listing, { ...listing, symbol: 'TCSX.NS' }]);
+    mockDb.query.mockResolvedValueOnce({ rows: [{ symbol: 'TCS.NS', logo: 'logo' }] })
+      .mockResolvedValueOnce({ rows: [{ symbol: 'TCS' }] });
+    mockFinnhub.symbolSearch.mockResolvedValueOnce({ result: [] });
+    const res = createRes();
+    await symbolsController.searchSymbols({ user: { id: 1 }, query: { q: 'tcs' } }, res);
+    const { results } = res.json.mock.calls[0][0];
+    expect(results.filter(item => item.symbol === listing.symbol)).toEqual([
+      expect.objectContaining({ ...listing, source: 'user_trades' })
+    ]);
+    expect(results.map(item => item.symbol)).toEqual(expect.arrayContaining(['TCS', 'TCSX.NS']));
   });
 
   test('getSymbolMetadata returns cached data before background hydration', async () => {
