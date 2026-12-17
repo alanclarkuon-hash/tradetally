@@ -25,3 +25,11 @@ test('new holdings require execution evidence and spread accounts retain the ful
  await expect(reconcile('owner',original,header+'\n'+row('new','2026-10-02',2))).rejects.toThrow('Holdings changed');
  await expect(reconcile('owner',{...original,kind:'spread_bet'},original.transactions)).rejects.toThrow('share-dealing');
 });
+
+test('cash-only receipts merge interest once without advancing a holdings confirmation',async()=>{
+ const event={reference:'email:cash',time:'2026-10-02T12:00:00.000Z',date:'2026-10-02',amount:2,cash:2,type:'interest',description:'Cash interest',source:'ig_email'};
+ db.query.mockResolvedValue({rows:[{evidence:{date:'2026-10-02',cash:12,cashOnly:true,positions:null,records:[event],activitySupported:true}}]});
+ const result=await reconcile('owner',original,original.transactions);
+ expect(result.emailCashRecords).toEqual([event]);expect(result.confirmation).toEqual(original.confirmation);
+ const again=await reconcile('owner',result,result.transactions);expect(again.emailCashRecords).toEqual([event]);
+});

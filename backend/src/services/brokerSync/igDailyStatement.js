@@ -16,27 +16,31 @@ function parse(text,date,base){
  if(!print)fail('unsupported_layout');
  const printDate=`${print[3]}-${String(months.findIndex(x=>x.startsWith(print[2]))+1).padStart(2,'0')}-${print[1]}`;
  const lag=(Date.parse(printDate)-Date.parse(date))/86400000;
- if(!Number.isFinite(lag)||lag<0||lag>4||date>new Date().toISOString().slice(0,10))fail('invalid_date');
+ if(!Number.isFinite(lag)||lag<0||printDate>new Date().toISOString().slice(0,10)||date>new Date().toISOString().slice(0,10))fail('invalid_date');
  const amount=label=>{const hits=[...text.matchAll(new RegExp('(?:^|\\n)'+label+'\\s+(-?[\\d,]+(?:\\.\\d+)?)','g'))];if(hits.length!==1)fail('unsupported_layout');return cents(hits[0][1])/100;};
  const asOf=new Date(localToUTC(date+'T22:00:00','Europe/London')).toISOString();
- let cash,holdings,total,positions;
+ let cash,holdings,total,positions,cashOnly=false;
  if(base.kind==='spread_bet'){
   cash=amount('Funds');holdings=amount('Running Profit Or Loss');total=amount('Equity');
   try{positions=require('./igPdf').spreadPositions(text,asOf);}catch{fail('unsupported_positions');}
  }else if(base.kind==='share_dealing'){
-  cash=amount('Cash balance GBP');holdings=amount('Value of GBP assets');total=amount('Total account value');
+  cash=amount('Cash balance GBP');total=amount('Total account value');
+  // Some daily PDFs contain only cash. Absence of a holdings table is not
+  // evidence that an existing position was sold or that its value is zero.
+  cashOnly=!text.includes('Value of GBP assets')&&!text.includes('HOLDINGS')&&cents(cash)===cents(total);
+  holdings=cashOnly?null:amount('Value of GBP assets');
   const known=new Map([...(base.shareSecurities||[]),...(base.confirmation.holdings||[])].map(h=>[h.isin,h]));positions=[];
   const section=text.split('HOLDINGS GBP')[1]?.split(/-- \d+ of|GBP ACCOUNT ACTIVITY|EXCHANGE RATES/)[0];
-  if(!section&&holdings!==0)fail('unsupported_positions');
+  if(!cashOnly&&!section&&holdings!==0)fail('unsupported_positions');
   for(const line of (section||'').split('\n')){
    const m=line.match(/^(.+?)\s+([A-Z]{2}[A-Z0-9]{9}\d)\s+([\d,.]+)\s+([\d,.]+)\s+([\d,.]+)\s+([\d,.]+)\s+-?[\d,.]+\s+-?[\d,.]+\s*$/);
    if(!m)continue;
    if(!known.has(m[2]))fail('new_share_execution_required');
    positions.push({...known.get(m[2]),isin:m[2],quantity:Number(m[3].replace(/,/g,'')),cost:cents(m[4])/100,value:cents(m[6])/100,asOf});
   }
-  if(positions.reduce((s,p)=>s+cents(p.value),0)!==cents(holdings))fail('unsupported_positions');
+  if(!cashOnly&&positions.reduce((s,p)=>s+cents(p.value),0)!==cents(holdings))fail('unsupported_positions');
  }else fail('unknown_account');
- if(cents(cash)+cents(holdings)!==cents(total))fail('equity_conflict');
+ if(!cashOnly&&cents(cash)+cents(holdings)!==cents(total))fail('equity_conflict');
  const records=[];let openingCash=null,activitySupported=true;
  const section=text.split(base.kind==='share_dealing'?'GBP ACCOUNT ACTIVITY':'CLOSED POSITIONS AND LEDGER')[1];
  if(section){
@@ -66,6 +70,12 @@ function parse(text,date,base){
   }
   if(openingCash!==null&&activitySupported){let balance=cents(openingCash);for(const r of records){balance+=cents(r.cash);if(balance!==cents(r.reportedBalance))fail('cash_conflict');}if(balance!==cents(cash))fail('cash_conflict');}
  }
- return {date,cash,holdings,total,asOf,positions,records,openingCash,activitySupported};
+ // A reprint may be much later than its reporting day. Require a complete,
+ // reconciled daily activity table proving that day rather than trusting a
+ // filename or email subject alone. Future and backwards print dates fail.
+ const start=new Date(localToUTC(date+'T00:00:00','Europe/London')).toISOString();
+ const datedActivity=openingCash!==null&&activitySupported&&records.length>0&&records.every(r=>r.time>=start);
+ if((lag>4||cashOnly)&&!datedActivity)fail(lag>4?'invalid_date':'unsupported_activity');
+ return {date,cash,holdings,total:cashOnly?null:total,asOf,positions:cashOnly?null:positions,records,openingCash,activitySupported,...(cashOnly?{cashOnly:true,reportedCashTotal:total}:{})};
 }
 module.exports={parse,identity,dateFromName,fail};

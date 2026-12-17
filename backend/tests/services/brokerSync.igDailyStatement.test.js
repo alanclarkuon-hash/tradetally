@@ -24,3 +24,26 @@ test('unsupported execution rows are staged for review, not silently ignored',()
  const changed=text.replace('Cash Interest Paid\nTo Client - Oct26\nDEPO GBP 1.5 101.50','Synthetic Bought GBP 1 1 0 -1 99');
  expect(parse(changed,'2026-10-05',base).activitySupported).toBe(false);
 });
+
+const cashOnly=text.replace('Value of GBP assets 2.00 2.00\n','').replace('Total account value 103.50','Total account value 101.50').replace('HOLDINGS GBP\nSynthetic GB0000000001 1 1.00 2.00 2.00 1.00 100.00\n','');
+test('cash-only daily summary preserves unknown holdings instead of inventing a zero valuation',()=>{
+ const p=parse(cashOnly,'2026-10-05',base);
+ expect(p).toMatchObject({cashOnly:true,cash:101.5,holdings:null,total:null,positions:null,activitySupported:true});
+ expect(p.records).toHaveLength(1);
+});
+test('missing holdings with non-cash equity or a damaged holdings table stays rejected',()=>{
+ expect(()=>parse(cashOnly.replace('Total account value 101.50','Total account value 103.50'),'2026-10-05',base)).toThrow();
+ expect(()=>parse(cashOnly+'\nHOLDINGS GBP\ntruncated','2026-10-05',base)).toThrow();
+});
+test('late print is accepted only with fully reconciled activity proving the reporting day',()=>{
+ expect(parse(text.replace('06 Oct 2026','20 Oct 2026'),'2026-10-05',base).date).toBe('2026-10-05');
+});
+test.each([
+ ['no dated activity',text.replace(/05Oct26[\s\S]*?Balance 101.50/,'Balance 101.50')],
+ ['another day',text.replace('05Oct26','04Oct26')],
+ ['unread activity',text.replace('Cash Interest Paid\nTo Client - Oct26','Unknown activity')],
+ ['no opening cash',text.replace('BALANCE\nBROUGHT\nFORWARD\n100.00','')]
+])('late print rejects %s as reporting-date evidence',(_,t)=>{
+ expect(()=>parse(t.replace('06 Oct 2026','20 Oct 2026'),'2026-10-05',base)).toThrow();
+});
+test('future print dates remain rejected',()=>expect(()=>parse(text.replace('06 Oct 2026','20 Oct 2099'),'2026-10-05',base)).toThrow());

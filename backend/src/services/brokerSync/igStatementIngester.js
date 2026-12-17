@@ -3,7 +3,7 @@ const db=require('../../config/database');
 const pdf=require('./igPdf'),daily=require('./igDailyStatement');
 const {cents}=require('./igStatement');
 const active=new Set();
-const reasons={invalid_date:'The statement date could not be verified.',unknown_account:'The PDF does not match exactly one configured IG account.',
+const reasons={cash_activity_pending:'Cash activity recorded; reconciliation is pending. This cash-only PDF does not provide a holdings valuation.',cash_only:'Itemised cash activity imported. This cash-only PDF does not provide a holdings valuation; no portfolio value was inferred.',invalid_date:'The statement date could not be verified.',unknown_account:'The PDF does not match exactly one configured IG account.',
  ledger_unsupported_activity:'This ledger contains unsupported trade, position or currency activity. No financial changes were applied.',ledger_cash_incomplete:'The ledger does not yet provide enough dated cash activity to reconcile the saved statement balance. The original is retained for review.',
  unsupported_layout:'The statement layout is not supported.',unsupported_positions:'The complete positions table could not be reconciled.',
  new_share_execution_required:'A new share holding needs its execution statement and CSV history.',equity_conflict:'Reported equity does not equal cash plus holdings or running P&L.',
@@ -37,7 +37,7 @@ async function ingest(userId,buffer,{statementDate,filename,backup}={}){
   const rows=await saved(userId);
   // Bump the parser version when layout support changes. Retry after evidence
   // or reporting-date corrections, never repeatedly against unchanged inputs.
-  context=hash(Buffer.from(JSON.stringify({parserVersion:2,revision:revision(rows),date:statementDate||null,filenameDate:daily.dateFromName(filename)||null})));
+  context=hash(Buffer.from(JSON.stringify({parserVersion:3,revision:revision(rows),date:statementDate||null,filenameDate:daily.dateFromName(filename)||null})));
   if(prior&&['review','rejected','conflict'].includes(prior.status)){
    const timed=['backup_failed','fx_unavailable','changed_accounts'].includes(prior.reason);
    if(prior.reason==='conflicting_statement'||(prior.retry_context===context&&(!timed||Date.now()-Date.parse(prior.processed_at)<5*60000)))
@@ -52,6 +52,19 @@ async function ingest(userId,buffer,{statementDate,filename,backup}={}){
   if(matches.length!==1)daily.fail('unknown_account');account=matches[0];const base=account.payload.igFileInput;
   const named=daily.dateFromName(filename);if(statementDate&&named&&statementDate!==named)daily.fail('invalid_date');
   p=daily.parse(text,statementDate||named,base);
+  if(p.cashOnly){
+   // Retain independently verified cash evidence. The guarded reconciliation
+   // path merges it by reference/signature without replacing any holdings,
+   // confirmation cutoff or NAV anchor with this incomplete summary.
+   await ensureBackup();
+   await db.withTransaction(async client=>{
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[`ig-file:${userId}`]);
+    if(revision(await saved(userId))!==revision(rows))daily.fail('changed_accounts');
+    await client.query(`UPDATE ig_statement_ingestion SET status='imported',statement_date=$3,account_identifier=$4,evidence=$5::jsonb,reason='cash_activity_pending',processed_at=NOW()
+     WHERE user_id=$1 AND attachment_hash=$2`,[userId,fingerprint,p.date,account.account_identifier,JSON.stringify(p)]);
+   });
+   return {status:'imported',hash:fingerprint,date:p.date,cashOnly:true};
+  }
   if(base.kind==='share_dealing'&&p.date<=day(base.confirmation.cutoff)&&require('./igEmailReconciliation').cashAt(p,require('./igStatement').prepare(base).records)!==cents(p.cash))daily.fail('cash_date_conflict');
   await checkPoint(db,userId,account.account_identifier,p);
   const currentDay=day(base.confirmation.cutoff),isNew=p.date>=currentDay;
@@ -124,10 +137,10 @@ async function ingest(userId,buffer,{statementDate,filename,backup}={}){
  }finally{active.delete(userId);}
 }
 async function status(userId){
- const rows=(await db.query(`SELECT i.id,i.statement_date,i.status,i.reason,i.processed_at,a.account_name,c.currency,c.reported_cash,c.calculated_cash,c.unitemised_cash FROM ig_statement_ingestion i
+ const rows=(await db.query(`SELECT i.id,i.statement_date,i.status,i.reason,i.processed_at,(i.evidence->>'cashOnly')='true' AS cash_only,a.account_name,c.currency,c.reported_cash,c.calculated_cash,c.unitemised_cash FROM ig_statement_ingestion i
  LEFT JOIN ig_statement_cash_coverage c ON c.receipt_id=i.id AND c.user_id=i.user_id
  LEFT JOIN user_accounts a ON a.user_id=i.user_id AND a.account_identifier=i.account_identifier WHERE i.user_id=$1 ORDER BY i.received_at DESC LIMIT 100`,[userId])).rows;
  return {enabled:process.env.ENABLE_IG_STATEMENT_INGESTER==='true'&&process.env.IG_INGEST_USER_ID===userId,
-  running:active.has(userId),documents:rows.map(r=>({...r,cashActivityIncomplete:r.reason==='unitemised_cash'&&Number(r.unitemised_cash)!==0,needsReview:['review','conflict','rejected'].includes(r.status)||['activity_pending','cash_date_conflict'].includes(r.reason),reason:reasons[r.reason]||null}))};
+  running:active.has(userId),documents:rows.map(r=>({...r,cashOnly:r.cash_only===true,cashActivityIncomplete:['unitemised_cash','cash_only'].includes(r.reason)&&r.unitemised_cash!=null&&Number(r.unitemised_cash)!==0,needsReview:['review','conflict','rejected'].includes(r.status)||['activity_pending','cash_date_conflict','cash_activity_pending'].includes(r.reason),reason:reasons[r.reason]||null}))};
 }
 module.exports={ingest,status,samePoint,reasons};

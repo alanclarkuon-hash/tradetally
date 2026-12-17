@@ -6,10 +6,10 @@ const sameHoldings=(a,b)=>a.length===b.length&&a.every(p=>b.some(h=>h.isin===p.i
 function analyse(base,receipts){
  if(base.kind!=='share_dealing')return null;
  const original=prepare(base),events=new Map((base.emailCashRecords||[]).map(r=>[r.reference,r]));
- const selected=receipts.filter(r=>['activity_pending','unitemised_cash'].includes(r.reason)&&r.status==='imported'&&r.evidence?.date>base.confirmation.cutoff.slice(0,10));
+ const selected=receipts.filter(r=>['activity_pending','unitemised_cash','cash_activity_pending'].includes(r.reason)&&r.status==='imported'&&r.evidence?.date>base.confirmation.cutoff.slice(0,10));
  if(!selected.length)return null;
  for(const row of selected){const p=row.evidence;
-  if(!p.activitySupported||!Array.isArray(p.records)||p.openingCash==null||!Array.isArray(p.positions)||!sameHoldings(p.positions,base.confirmation.holdings))return null;
+  if(!p.activitySupported||!Array.isArray(p.records)||p.openingCash==null||(!p.cashOnly&&(!Array.isArray(p.positions)||!sameHoldings(p.positions,base.confirmation.holdings))))return null;
   let balance=cents(p.openingCash);
   for(const e of p.records){
    if(!e.reference?.startsWith('email:')||e.source!=='ig_email'||!['interest','dividend','tax','account_fee','deposit','withdrawal','transfer_in','transfer_out'].includes(e.type)||!Number.isFinite(Date.parse(e.time))||e.time>new Date(require('../../utils/timezone').localToUTC(p.date+'T23:59:59','Europe/London')).toISOString())return null;
@@ -30,7 +30,7 @@ async function apply(userId,identifier,{backup}={}){
  const receipts=(await db.query("SELECT id,status,reason,evidence FROM ig_statement_ingestion WHERE user_id=$1 AND account_identifier=$2 AND status='imported' ORDER BY statement_date,id",[userId,identifier])).rows;
  const plan=analyse(snapshot.payload.igFileInput,receipts);if(!plan)return {changed:false};
  const existing=(await db.query('SELECT * FROM ig_statement_cash_coverage WHERE user_id=$1 AND account_identifier=$2',[userId,identifier])).rows;
- const changed=JSON.stringify(plan.updated.emailCashRecords)!==JSON.stringify(snapshot.payload.igFileInput.emailCashRecords||[])||plan.coverage.some(c=>{const r=existing.find(r=>r.receipt_id===c.receipt.id);return !r||Number(r.reported_cash)!==c.reported||Number(r.calculated_cash)!==c.calculated||c.receipt.reason!==(c.difference!==0?'unitemised_cash':null);});
+ const changed=JSON.stringify(plan.updated.emailCashRecords)!==JSON.stringify(snapshot.payload.igFileInput.emailCashRecords||[])||plan.coverage.some(c=>{const r=existing.find(r=>r.receipt_id===c.receipt.id);return !r||Number(r.reported_cash)!==c.reported||Number(r.calculated_cash)!==c.calculated||c.receipt.reason!==(c.receipt.evidence.cashOnly?'cash_only':c.difference!==0?'unitemised_cash':null);});
  if(!changed)return {changed:false,partial:true};
  const rates=new Map();for(const e of plan.prepared.records){if(e.reference.startsWith('email:')&&!rates.has(e.date)){const fx=Number((await require('../../utils/currencyConverter').getRateMap('USD',e.date)).GBP);if(!(fx>0))throw Error('Dated GBP conversion unavailable');rates.set(e.date,1/fx);}}
  await (backup?backup():require('../backup.service').createFullSiteBackup(userId));
@@ -52,7 +52,7 @@ async function apply(userId,identifier,{backup}={}){
   for(const c of plan.coverage){
    await client.query(`INSERT INTO ig_statement_cash_coverage(receipt_id,user_id,account_identifier,statement_date,currency,reported_cash,calculated_cash,unitemised_cash,verified_through)
     VALUES($1,$2,$3,$4,'GBP',$5,$6,$7,$8) ON CONFLICT(receipt_id) DO UPDATE SET reported_cash=EXCLUDED.reported_cash,calculated_cash=EXCLUDED.calculated_cash,unitemised_cash=EXCLUDED.unitemised_cash,verified_through=EXCLUDED.verified_through`,[c.receipt.id,userId,identifier,c.date,c.reported,c.calculated,c.difference,plan.updated.confirmation.cutoff]);
-   await client.query("UPDATE ig_statement_ingestion SET reason=$3 WHERE id=$1 AND user_id=$2",[c.receipt.id,userId,c.difference!==0?'unitemised_cash':null]);
+   await client.query("UPDATE ig_statement_ingestion SET reason=$3 WHERE id=$1 AND user_id=$2",[c.receipt.id,userId,c.receipt.evidence.cashOnly?'cash_only':c.difference!==0?'unitemised_cash':null]);
   }
   await client.query('DELETE FROM analytics_cache WHERE user_id=$1',[userId]);
  });
