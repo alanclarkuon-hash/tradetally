@@ -1,10 +1,10 @@
-let timer,running=false;const state={lastRun:null,error:null,pending:0};
+let timer,running=false;const state={lastRun:null,error:null,pending:0,retained:0};
 async function run(){
  if(running)return;running=true;state.error=null;
  try{
   const userId=process.env.IG_INGEST_USER_ID,root=process.env.IG_INGEST_FOLDER;
   if(!userId||!root)throw Error('not_configured');
-  const source=require('./igStatementSource').folderSource(root),files=await source.list();state.pending=files.length;
+  const source=require('./igStatementSource').folderSource(root),files=await source.list();state.pending=files.length;state.retained=0;
   if(process.env.IG_INGEST_REQUIRE_RELAY==='true'){
    const delivery=await source.deliveryHealth();
    if(!delivery||delivery.errors||!Number.isFinite(Date.parse(delivery.lastRun))||Date.now()-Date.parse(delivery.lastRun)>5*60000)
@@ -29,6 +29,7 @@ async function run(){
     const result=await require('./brokerSync/igStatementIngester').ingest(userId,item.buffer,{filename:item.filename,statementDate:item.metadata?.statementDate,backup});
     if(!result.skipped)attempted++;
     if(['imported','duplicate'].includes(result.status)){await source.acknowledge(name);state.pending--;}
+    else if(['review','rejected','conflict'].includes(result.status)){state.pending--;state.retained++;}
    }catch{state.error='A statement file could not be read or archived. Check the private ingestion folder.';}
   }
   try{

@@ -34,3 +34,9 @@ test('unwritable archive leaves every statement queued before import or reconcil
  folder.checkArchive.mockResolvedValue();folder.read=jest.fn().mockResolvedValue({buffer:Buffer.from('PDF'),filename:'synthetic.pdf'});folder.acknowledge=jest.fn();ingester.ingest.mockResolvedValue({status:'duplicate',skipped:true});
  await scheduler.run();expect(folder.acknowledge).toHaveBeenCalledWith('synthetic.pdf');expect(scheduler.status()).toMatchObject({pending:0,error:null});
 });
+
+test('known rejected or reviewed PDFs are retained for review rather than counted as new queued files',async()=>{
+ const folder={checkArchive:jest.fn().mockResolvedValue(),list:jest.fn().mockResolvedValue(['old.pdf']),read:jest.fn().mockResolvedValue({buffer:Buffer.from('PDF'),filename:'old.pdf'}),acknowledge:jest.fn()};source.folderSource.mockReturnValue(folder);
+ ingester.ingest.mockResolvedValue({status:'rejected',skipped:true});
+ await scheduler.run();expect(scheduler.status()).toMatchObject({pending:0,retained:1});expect(folder.acknowledge).not.toHaveBeenCalled();
+});

@@ -34,6 +34,13 @@ async function clear(client,userId,identifier,records,cutoff){
  const changedDates=[];
  const rows=(await client.query("SELECT id,evidence,reason,status FROM ig_statement_ingestion WHERE user_id=$1 AND account_identifier=$2 AND (status='imported' OR (status='review' AND reason='cash_date_conflict') OR (status='conflict' AND reason='conflicting_statement')) FOR UPDATE",[userId,identifier])).rows;
  for(const row of rows){
+  if(row.evidence?.cashOnly){
+   if(coveredActivity(row.evidence,records)){
+    await client.query("UPDATE ig_statement_ingestion SET reason='cash_only' WHERE id=$1 AND user_id=$2",[row.id,userId]);
+    await client.query('UPDATE ig_statement_cash_coverage SET calculated_cash=$3,unitemised_cash=reported_cash-$3,verified_through=$4 WHERE receipt_id=$1 AND user_id=$2',[row.id,userId,cashAt(row.evidence,records)/100,cutoff]);
+   }
+   continue;
+  }
   if(row.status==='conflict'&&row.reason==='conflicting_statement'){
    const resolution=conflictResolution(row.evidence,rows,records,cutoff);
    if(!resolution)continue;

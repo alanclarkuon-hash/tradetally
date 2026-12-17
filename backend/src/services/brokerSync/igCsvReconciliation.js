@@ -29,7 +29,7 @@ async function reconcile(userId, original, incoming) {
   const identifier = prepare(original).identifier;
   const points = (await db.query(`SELECT evidence FROM ig_statement_ingestion
     WHERE user_id=$1 AND account_identifier=$2 AND status='imported'
-    ORDER BY statement_date`, [userId, identifier])).rows.map(row => row.evidence).filter(p => p?.date && p?.positions);
+    ORDER BY statement_date`, [userId, identifier])).rows.map(row => row.evidence).filter(p => p?.date && (Array.isArray(p.positions) || p.cashOnly === true));
   const updated = {...original, transactions:mergeTransactions(original.transactions, incoming)};
   const events = new Map((original.emailCashRecords || []).map(r => [r.reference, r]));
   for (const point of points) if (point.activitySupported) for (const event of point.records || []) {
@@ -38,7 +38,7 @@ async function reconcile(userId, original, incoming) {
     events.set(event.reference, event);
   }
   updated.emailCashRecords = [...events.values()];
-  const latest = points.at(-1);
+  const latest = points.filter(p => !p.cashOnly && Array.isArray(p.positions)).at(-1);
   if (latest && latest.date >= original.confirmation.cutoff.slice(0,10)) {
     const known = original.confirmation.holdings;
     if (latest.positions.length !== known.length || latest.positions.some(p => !known.some(h => h.isin === p.isin && h.quantity === p.quantity && cents(h.cost) === cents(p.cost))))

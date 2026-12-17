@@ -25,3 +25,11 @@ test('conflicting original identities cannot be overwritten',()=>{
 test('unchanged partial evidence is idempotent without another backup or write',async()=>{
  const r=receipt('2026-10-09','fri');r.reason='unitemised_cash';const p=analyse(base,[r]);db.query.mockResolvedValueOnce({rows:[{payload:{igFileInput:p.updated}}]}).mockResolvedValueOnce({rows:[r]}).mockResolvedValueOnce({rows:[{receipt_id:r.id,reported_cash:103,calculated_cash:101}]});const backup=jest.fn();expect(await apply('owner','account',{backup})).toEqual({changed:false,partial:true});expect(backup).not.toHaveBeenCalled();expect(db.withTransaction).not.toHaveBeenCalled();
 });
+
+test('cash-only and full replacement overlap imports the same interest once without inventing holdings',()=>{
+ const full=receipt('2026-10-09','fri');const partial={...full,id:'cashonly',reason:'cash_activity_pending',evidence:{...full.evidence,cashOnly:true,positions:null,holdings:null}};
+ const p=analyse(base,[partial,full]);expect(p.prepared.records).toHaveLength(2);expect(p.updated.confirmation).toEqual(base.confirmation);expect(p.coverage).toHaveLength(2);expect(p.coverage.map(x=>x.difference)).toEqual([2,2]);
+});
+test('cash-only evidence still requires valid opening and running cash balances',()=>{
+ const r=receipt('2026-10-09','fri');r.reason='cash_activity_pending';r.evidence={...r.evidence,cashOnly:true,positions:null,openingCash:null};expect(analyse(base,[r])).toBeNull();
+});

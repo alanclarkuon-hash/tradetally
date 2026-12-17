@@ -93,3 +93,11 @@ test('later complete evidence clears partial coverage without changing reported 
  expect(client.query).toHaveBeenCalledWith(expect.stringContaining('SET reason=NULL'),['partial','owner']);
  expect(client.query.mock.calls.some(([sql])=>sql.includes('portfolio_statement_values'))).toBe(false);
 });
+
+test('covered cash-only interest clears its pending status without creating or deleting NAV anchors',async()=>{
+ const {clear}=require('../../src/services/brokerSync/igEmailReconciliation');
+ const client={query:jest.fn().mockResolvedValueOnce({rows:[{id:'cash-only',status:'imported',reason:'cash_activity_pending',evidence:{...point,cashOnly:true,positions:null,holdings:null}}]}).mockResolvedValue({rows:[]})};
+ await clear(client,'owner','account',[{time:'2026-10-01T00:00:00.000Z',cash:10},event],'2026-10-01T23:59:59Z');
+ expect(client.query).toHaveBeenCalledWith(expect.stringContaining("reason='cash_only'"),['cash-only','owner']);
+ expect(client.query.mock.calls.some(([sql])=>sql.includes('portfolio_statement_values'))).toBe(false);
+});
